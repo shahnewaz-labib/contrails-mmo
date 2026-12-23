@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Airline Game</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<canvas id="map"></canvas>
+<header id="hud">
+  <button id="company" data-act="company"></button>
+  <div id="stats"></div>
+  <div id="clock">
+    <span id="date"></span>
+    <button data-speed="0" title="Pause (space)">❚❚</button>
+    <button data-speed="1" title="Normal (1)">▶</button>
+    <button data-speed="2" title="Fast (2)">▶▶</button>
+    <button data-speed="3" title="Fastest (3)">▶▶▶</button>
+  </div>
+</header>
+<nav id="rivals" aria-label="Airlines"></nav>
+<aside id="panel" hidden></aside>
+<section id="inbox" aria-label="Offers and auctions"></section>
+<section id="news" aria-label="News"></section>
+<div id="tip" hidden></div>
+<div id="toasts" role="status"></div>
+<div id="modal" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

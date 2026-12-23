@@ -1,0 +1,71 @@
+:root { color-scheme:light; --sea:#cbdde8; --panel:#ffffff; --line:#d3dde2; --ink:#17303d; --dim:#5a707b; --me:#00704a; --good:#137a4b; --bad:#c81e3a; }
+* { box-sizing:border-box; }
+html,body { margin:0; height:100%; overflow:hidden; background:var(--sea); color:var(--ink); font:14px/1.45 "Inter","Segoe UI",system-ui,sans-serif; }
+[hidden] { display:none !important; }
+canvas { position:fixed; inset:0; width:100%; height:100%; touch-action:none; }
+button,input,select { font:inherit; color:inherit; }
+button { cursor:pointer; background:#f1f5f7; border:1px solid var(--line); border-radius:8px; padding:7px 11px; }
+button:hover:not(:disabled) { background:#e2eaee; }
+button:disabled { opacity:.45; cursor:not-allowed; }
+button:focus-visible,input:focus-visible,select:focus-visible { outline:2px solid var(--me); outline-offset:2px; }
+button.go { background:var(--me); color:#fff; border-color:var(--me); font-weight:650; }
+button.go:hover:not(:disabled) { background:var(--me); filter:brightness(1.15); }
+button.danger { border-color:#e3a9b2; color:var(--bad); }
+.good { color:var(--good); } .bad { color:var(--bad); } .dim { color:var(--dim); }
+b,strong { font-weight:650; }
+
+#hud { position:fixed; top:12px; left:12px; right:12px; display:flex; gap:10px; align-items:stretch; pointer-events:none; }
+#hud > * { pointer-events:auto; background:var(--panel); border:1px solid var(--line); border-radius:12px; }
+#company { font-size:16px; font-weight:700; color:var(--me); padding:8px 16px; }
+#stats { display:flex; gap:22px; padding:8px 18px; align-items:center; font-variant-numeric:tabular-nums; }
+#stats div { line-height:1.2; white-space:nowrap; } #stats small { display:block; color:var(--dim); font-size:11px; }
+#stats b { font-size:16px; }
+#clock { margin-left:auto; display:flex; gap:5px; align-items:center; padding:6px 8px 6px 16px; }
+#clock button { padding:6px 10px; font-size:11px; letter-spacing:-2px; } #clock button.on { background:var(--me); color:#fff; }
+#date { margin-right:10px; font-weight:600; white-space:nowrap; font-variant-numeric:tabular-nums; }
+
+#rivals { position:fixed; top:84px; left:12px; width:226px; display:grid; gap:5px; }
+#rivals button { display:grid; grid-template-columns:10px 1fr auto; gap:1px 9px; text-align:left; background:var(--panel); padding:7px 11px; align-items:center; }
+#rivals i { width:10px; height:10px; border-radius:50%; }
+#rivals small { grid-column:2/4; color:var(--dim); font-size:12px; }
+
+#panel { position:fixed; z-index:1; top:84px; right:12px; width:318px; max-height:calc(100vh - 110px); overflow:auto; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:16px; }
+#panel h2 { margin:0 28px 2px 0; font-size:19px; line-height:1.25; } #panel h3 { margin:16px 0 6px; font-size:13px; color:var(--dim); font-weight:600; }
+#panel p { margin:6px 0; }
+#panel .x { position:absolute; top:10px; right:10px; padding:2px 9px; background:none; border:0; font-size:18px; }
+.row { display:flex; justify-content:space-between; gap:10px; padding:3px 0; font-variant-numeric:tabular-nums; }
+.acts { display:flex; flex-wrap:wrap; gap:7px; margin-top:8px; }
+.pick { display:grid; grid-template-columns:1fr auto; width:100%; text-align:left; margin-top:7px; padding:9px 12px; }
+.pick small { color:var(--dim); }
+.bar { height:7px; border-radius:4px; background:#e3eaed; overflow:hidden; margin:3px 0 8px; position:relative; }
+.bar i { position:absolute; top:0; bottom:0; border-radius:4px; }
+input[type=range] { width:100%; accent-color:var(--me); }
+
+#inbox { position:fixed; left:12px; bottom:154px; width:310px; display:grid; gap:7px; }
+.mail { background:var(--panel); border:1px solid var(--me); border-radius:12px; padding:10px 13px; }
+.mail p { margin:0; }
+
+#news { position:fixed; left:12px; bottom:12px; width:min(560px,calc(100vw - 24px)); height:132px; overflow:hidden; padding:10px 14px; background:var(--panel); border:1px solid var(--line); border-radius:12px; font-size:13px; }
+#news p { margin:0 0 4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#news time { color:var(--dim); margin-right:8px; font-variant-numeric:tabular-nums; }
+#news .war,#news .betrayal,#news .incident { color:var(--bad); } #news .talk { font-style:italic; color:var(--dim); } #news .deal { color:var(--good); } #news .world { color:#8a5a00; }
+
+#tip { position:fixed; pointer-events:none; background:#fff; box-shadow:0 4px 14px #17303d26; border:1px solid var(--line); border-radius:9px; padding:7px 11px; font-size:13px; max-width:270px; }
+#toasts { position:fixed; z-index:2; top:84px; left:50%; transform:translateX(-50%); display:grid; gap:7px; justify-items:center; pointer-events:none; }
+#toasts div { background:#fff; box-shadow:0 4px 14px #17303d26; border:1px solid var(--line); border-radius:10px; padding:9px 16px; max-width:460px; }
+#toasts .err { border-color:var(--bad); }
+
+#modal { position:fixed; z-index:3; inset:0; display:grid; place-items:center; background:#17303d66; padding:16px; }
+#modal > div { width:min(470px,100%); max-height:100%; overflow:auto; background:#fff; border:1px solid var(--line); border-radius:18px; padding:26px 28px; }
+#modal h1 { margin:0 0 8px; font-size:27px; line-height:1.15; text-wrap:balance; }
+#modal .pick { padding:13px 15px; margin-top:10px; grid-template-columns:1fr; }
+#modal label { display:block; margin:14px 0 5px; color:var(--dim); }
+#modal input,#modal select { width:100%; padding:10px 12px; background:#fff; border:1px solid var(--line); border-radius:9px; }
+#modal .go { margin-top:18px; width:100%; padding:12px; font-size:16px; }
+#modal ul { padding-left:20px; margin:10px 0; } #modal li { margin:5px 0; }
+
+@media (max-width:900px) {
+  #hud { flex-wrap:wrap; } #stats { gap:14px; padding:6px 12px; overflow:auto; max-width:100%; }
+  #rivals { top:auto; bottom:104px; left:8px; right:8px; width:auto; display:flex; overflow:auto; } #rivals button { flex:0 0 auto; } #rivals small { display:none; }
+  #news { height:84px; } #inbox { bottom:160px; } #panel { top:auto; bottom:8px; left:8px; right:8px; width:auto; max-height:52vh; }
+}
