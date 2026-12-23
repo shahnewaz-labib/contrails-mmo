@@ -138,7 +138,7 @@ fn wants(g: &Game, i: usize, ap: usize) -> bool {
             h != ap && (h == g.airlines[i].home || AIRPORTS[h].size >= 6.0)
                 && g.used_slots(h) < g.slots[h]
                 && !g.routes.iter().any(|r| r.airline == i && (r.a, r.b) == (h.min(ap), h.max(ap)))
-                && KINDS.iter().any(|k| distance(h, ap) <= k.spec().range && g.estimate(i, h, ap, *k) > 35e3)
+                && KINDS.iter().zip(g.estimates(i, h, ap)).any(|(k, gain)| distance(h, ap) <= k.spec().range && gain > 35e3)
         })
 }
 
@@ -163,17 +163,18 @@ fn expand(g: &mut Game, i: usize) -> bool {
     }
     // Use any slot won at auction.
     for h in g.held.iter().filter(|h| h.airline == i) { if !hubs.contains(&h.airport) { hubs.push(h.airport); } }
+    hubs.truncate(7);
     for &h in &hubs {
         for b in 0..AIRPORTS.len() {
-            if b == h { continue; }
+            // Skip pairs too thin to ever pay for a plane.
+            if b == h || demand(h, b) * ref_fare(distance(h, b)) < 40e3 { continue; }
             let (x, y) = (h.min(b), h.max(b));
             let mine = g.routes.iter().find(|r| r.airline == i && r.a == x && r.b == y);
             // Give a fresh route time to prove itself.
             if mine.is_some_and(|r| g.day() < r.opened + 25 || r.load < 0.8) { continue; }
             let fee = if mine.is_some() { Ok(0.0) } else { g.check_open(i, x, y) };
-            for kind in KINDS {
+            for (kind, gain) in KINDS.into_iter().zip(g.estimates(i, x, y)) {
                 if distance(x, y) > kind.spec().range { continue; }
-                let gain = g.estimate(i, x, y, kind);
                 if gain < 8e3 { continue; }
                 let score = gain / (kind.spec().price.min(g.plane_price(i, kind) + 4e6) + 2e6);
                 match &fee {
@@ -184,8 +185,8 @@ fn expand(g: &mut Game, i: usize) -> bool {
                     Err(_) => {}
                     Ok(fee) => if best.as_ref().is_none_or(|(s, ..)| score > *s) {
                         let cmd = match mine {
-                            Some(r) => Command::AddPlane { route: r.id, kind },
-                            None => Command::OpenRoute { a: AIRPORTS[x].code.into(), b: AIRPORTS[y].code.into(), kind },
+                            Some(r) => Command::AddPlane { route: r.id, kind, borrow: false },
+                            None => Command::OpenRoute { a: AIRPORTS[x].code.into(), b: AIRPORTS[y].code.into(), kind, borrow: false },
                         };
                         best = Some((score, cmd, fee + g.plane_price(i, kind)));
                     },

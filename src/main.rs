@@ -1,8 +1,9 @@
 mod ai;
+mod places;
 mod sim;
 mod world;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sim::{Command, Game, STEPS_PER_DAY, money};
 use std::sync::{Arc, Mutex};
@@ -12,17 +13,36 @@ use tiny_http::{Header, Method, Request, Response, Server};
 const SAVE: &str = "save.json";
 /// Real seconds per game day at speed 1, 2, 3.
 const DAY_SECS: [f64; 3] = [3.0, 1.0, 0.35];
+const SAVE_EVERY: Duration = Duration::from_secs(5);
 
-struct Room { game: Game, speed: usize, before_card: usize, agents: Vec<usize> }
+/// A player in an airline. Whoever holds the key flies the planes.
+#[derive(Serialize, Deserialize, Clone)]
+struct Seat { key: String, agent: bool }
 
-/// Body of POST /api/cmd. `airline` defaults to the human's seat.
-#[derive(Deserialize)]
-struct Order {
-    #[serde(default)]
-    airline: usize,
-    #[serde(flatten)]
-    cmd: Command,
+/// A short code that lets a second device into the same seat.
+struct Pairing { code: String, seat: usize, until: Instant, tries: u32 }
+
+/// Everything in save.json.
+#[derive(Serialize, Deserialize)]
+struct Saved<G> { game: G, seats: Vec<Option<Seat>>, host: Option<usize> }
+
+struct Room {
+    game: Game,
+    /// One per airline. Empty seats are played by the scripted rivals.
+    seats: Vec<Option<Seat>>,
+    /// The player who can start a new game and free other seats.
+    host: Option<usize>,
+    speed: usize,
+    speed_by: Option<usize>,
+    before_card: usize,
+    pairing: Option<Pairing>,
+    /// Address for other devices, if playing on the network.
+    lan: Option<String>,
+    dirty: bool,
 }
+
+type Reply = Result<Value, (u16, String)>;
+fn no<T>(code: u16, why: &str) -> Result<T, (u16, String)> { Err((code, why.into())) }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -30,19 +50,18 @@ fn main() {
     if let Some(n) = opt("--headless") { return headless(n.parse().expect("--headless needs a number of games")); }
 
     let port = opt("--port").unwrap_or("8787".into());
-    // Seats driven over the API instead of by the scripted rivals.
-    let agents: Vec<usize> = opt("--agents").map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
-    let mut game = std::fs::read(SAVE).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| Game::new(clock_seed(), 0));
-    seat(&mut game, &agents);
-    let room = Arc::new(Mutex::new(Room { game, speed: 0, before_card: 1, agents }));
-
-    let ticking = room.clone();
-    std::thread::spawn(move || run_clock(ticking));
-
     let mut hosts = vec!["127.0.0.1".to_string()];
+    let mut lan = None;
     if args.iter().any(|a| a == "--lan") {
-        match lan_address() { Some(ip) => hosts.push(ip), None => eprintln!("No local network found, playing on this machine only") }
+        match lan_address() {
+            Some(ip) => { lan = Some(format!("http://{ip}:{port}")); hosts.push(ip); }
+            None => eprintln!("No local network found, playing on this machine only"),
+        }
     }
+    let mut room = Room::load();
+    room.lan = lan;
+    let room = Arc::new(Mutex::new(room));
+
     let mut workers = vec![];
     for host in hosts {
         let server = Arc::new(Server::http(format!("{host}:{port}")).expect("could not open the port"));
@@ -52,6 +71,8 @@ fn main() {
             workers.push(std::thread::spawn(move || for req in server.incoming_requests() { handle(req, &room); }));
         }
     }
+    let ticking = room.clone();
+    std::thread::spawn(move || run_clock(ticking));
     for w in workers { let _ = w.join(); }
 }
 
@@ -63,114 +84,266 @@ fn lan_address() -> Option<String> {
     Some(s.local_addr().ok()?.ip().to_string())
 }
 
-fn seat(game: &mut Game, agents: &[usize]) {
-    for (i, a) in game.airlines.iter_mut().enumerate() { a.ai = i > 0 && !agents.contains(&i); }
-}
-
 fn clock_seed() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)
 }
 
-fn run_clock(room: Arc<Mutex<Room>>) {
-    let mut due = Instant::now();
-    loop {
-        let wait = {
-            let mut r = room.lock().unwrap();
-            if r.speed == 0 { 0.05 } else {
-                let (wars, had_card) = (r.game.wars.len(), r.game.airlines[0].card.is_some());
-                r.game.step();
-                // Big moments: stop for a dilemma, slow down for a new war on you.
-                if !had_card && r.game.airlines[0].card.is_some() { r.before_card = r.speed; r.speed = 0; }
-                else if r.game.wars.len() > wars && r.game.wars.last().is_some_and(|w| w.b == 0) { r.speed = 1; }
-                if r.game.finished { r.speed = 0; }
-                if r.game.steps % (10 * STEPS_PER_DAY as u64) == 0 || r.game.finished { save(&r.game); }
-                DAY_SECS[r.speed.max(1) - 1] / STEPS_PER_DAY as f64
+fn random_bytes() -> [u8; 16] {
+    let mut b = [0; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).expect("no system randomness");
+    b
+}
+
+impl Room {
+    fn new(game: Game, seats: Vec<Option<Seat>>, host: Option<usize>) -> Room {
+        let mut r = Room { game, seats, host, speed: 0, speed_by: None, before_card: 1, pairing: None, lan: None, dirty: false };
+        r.seats.resize(r.game.airlines.len(), None);
+        for i in 0..r.seats.len() { r.game.set_ai(i, r.seats[i].is_none()); }
+        r
+    }
+
+    fn load() -> Room {
+        let Ok(bytes) = std::fs::read(SAVE) else { return Room::new(Game::new(clock_seed(), 0), vec![], None) };
+        match Room::parse(&bytes) {
+            Some(r) => r,
+            None => {
+                eprintln!("Can't read {SAVE}. Keeping it as save-unreadable.json and starting fresh.");
+                let _ = std::fs::rename(SAVE, "save-unreadable.json");
+                Room::new(Game::new(clock_seed(), 0), vec![], None)
             }
+        }
+    }
+
+    fn parse(bytes: &[u8]) -> Option<Room> {
+        if let Ok(s) = serde_json::from_slice::<Saved<Game>>(bytes) { return Some(Room::new(s.game.upgraded(), s.seats, s.host)); }
+        // Saves from before there were seats hold just the game.
+        serde_json::from_slice::<Game>(bytes).ok().map(|g| Room::new(g.upgraded(), vec![], None))
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(&Saved { game: &self.game, seats: self.seats.clone(), host: self.host }).expect("the game always serialises")
+    }
+
+    fn seat_of(&self, key: &str) -> Option<usize> {
+        self.seats.iter().position(|s| s.as_ref().is_some_and(|s| s.key == key))
+    }
+    fn is_human(&self, i: usize) -> bool { self.seats[i].as_ref().is_some_and(|s| !s.agent) }
+    fn humans(&self) -> Vec<usize> { (0..self.seats.len()).filter(|&i| self.is_human(i)).collect() }
+    fn players(&self) -> Vec<Option<&'static str>> {
+        self.seats.iter().map(|s| s.as_ref().map(|s| if s.agent { "agent" } else { "human" })).collect()
+    }
+
+    fn sit(&mut self, i: usize, agent: bool) -> Value {
+        let key: String = random_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        self.seats[i] = Some(Seat { key: key.clone(), agent });
+        self.game.set_ai(i, false);
+        if self.host.is_none() && !agent { self.host = Some(i); }
+        json!({"key": key, "airline": i})
+    }
+
+    fn stand(&mut self, i: usize) {
+        self.seats[i] = None;
+        self.game.set_ai(i, true);
+        if self.pairing.as_ref().is_some_and(|p| p.seat == i) { self.pairing = None; }
+        let left = self.humans();
+        if self.host == Some(i) { self.host = left.first().copied(); }
+        // Nobody watching: let the world wait.
+        if left.is_empty() { self.speed = 0; }
+    }
+
+    /// `seat` is who is asking; `local` means they sit at the machine running the game.
+    fn post(&mut self, path: &str, v: &Value, seat: Option<usize>, local: bool) -> Reply {
+        let boss = local || (seat.is_some() && seat == self.host);
+        let which = v["airline"].as_u64().map(|i| i as usize).filter(|&i| i < self.seats.len());
+        self.dirty = true;
+        match path {
+            "/api/join" => {
+                if let Some(code) = v["code"].as_str() { return self.pair(code); }
+                let Some(i) = which else { return no(400, "Pick an airline") };
+                if self.seats[i].is_some() { return no(409, "Someone is already flying that airline"); }
+                let reply = self.sit(i, v["agent"].as_bool().unwrap_or(false));
+                let t = format!("{} has a new boss.", self.game.airlines[i].name);
+                self.game.post("world", Some(i), t);
+                Ok(reply)
+            }
+            "/api/new" => {
+                if !boss && !self.humans().is_empty() { return no(403, "Only the host can start a new game"); }
+                let Some(pick) = world::CARRIERS.iter().position(|c| v["carrier"] == c.code) else { return no(400, "Pick an airline") };
+                // Keep the old game around in case this was a mistake.
+                if self.game.steps > 0 && let Err(e) = std::fs::write("save-previous.json", self.bytes()) {
+                    eprintln!("could not keep the previous game: {e}");
+                }
+                let game = Game::new(v["seed"].as_u64().unwrap_or_else(clock_seed), pick);
+                *self = Room { lan: self.lan.take(), dirty: true, ..Room::new(game, vec![], None) };
+                Ok(self.sit(0, false))
+            }
+            "/api/release" => {
+                if !boss { return no(403, "Only the host can free a seat"); }
+                let Some(i) = which else { return no(400, "Pick an airline") };
+                self.stand(i);
+                Ok(json!({"ok": true}))
+            }
+            _ => {
+                let Some(me) = seat else { return no(401, "Join the game first") };
+                match path {
+                    "/api/leave" => self.stand(me),
+                    "/api/pair" => {
+                        let n = u64::from_le_bytes(random_bytes()[..8].try_into().unwrap()) % 1_000_000;
+                        let code = format!("{n:06}");
+                        self.pairing = Some(Pairing { code: code.clone(), seat: me, until: Instant::now() + Duration::from_secs(300), tries: 0 });
+                        return Ok(json!({"code": code}));
+                    }
+                    "/api/speed" => {
+                        if !self.is_human(me) && !self.humans().is_empty() { return no(403, "People set the speed in this game"); }
+                        let Some(s) = v["speed"].as_u64().filter(|&s| s <= 3) else { return no(400, "Speed is 0 to 3") };
+                        self.speed = s as usize;
+                        self.speed_by = Some(me);
+                    }
+                    _ => {
+                        let cmd: Command = serde_json::from_value(v.clone()).map_err(|e| (400, format!("Bad command: {e}")))?;
+                        let answered = matches!(cmd, Command::Choose { .. });
+                        self.game.apply(me, cmd).map_err(|e| (400, e))?;
+                        // A card only stops the clock for someone playing alone.
+                        if answered && self.speed == 0 && self.humans() == [me] { self.speed = self.before_card; }
+                    }
+                }
+                Ok(json!({"ok": true}))
+            }
+        }
+    }
+
+    fn pair(&mut self, code: &str) -> Reply {
+        let wrong = "That code isn't right, or it has expired";
+        let Some(p) = &mut self.pairing else { return no(403, wrong) };
+        p.tries += 1;
+        if p.until < Instant::now() || p.tries > 10 { self.pairing = None; return no(403, wrong); }
+        if p.code != code.trim() { return no(403, wrong); }
+        let seat = p.seat;
+        self.pairing = None;
+        match &self.seats[seat] { Some(s) => Ok(json!({"key": s.key, "airline": seat})), None => no(403, wrong) }
+    }
+
+    /// What anyone can see before joining.
+    fn lobby(&self, local: bool) -> Value {
+        let g = &self.game;
+        json!({
+            "day": g.day(), "days": sim::GAME_DAYS, "finished": g.finished, "fresh": g.steps == 0 && self.seats.iter().all(|s| s.is_none()),
+            "local": local, "can_start": local || self.humans().is_empty(),
+            "airlines": g.airlines.iter().zip(self.players()).map(|(a, p)| json!({
+                "name": a.name, "code": a.code(), "color": a.color, "home": world::AIRPORTS[a.home].code, "player": p,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Facts that never change, so clients fetch them once.
+    fn world() -> Value {
+        json!({
+            "airports": world::AIRPORTS.iter().map(|a| json!({"code": a.code, "city": a.city, "country": a.country, "lat": a.lat, "lon": a.lon, "size": a.size})).collect::<Vec<_>>(),
+            "countries": world::COUNTRIES.as_slice(),
+            "carriers": world::CARRIERS.iter().map(|c| json!({"code": c.code, "name": c.name, "home": c.home, "color": c.color})).collect::<Vec<_>>(),
+            "kinds": world::KINDS.map(|k| { let s = k.spec(); json!({"kind": k, "name": s.name, "seats": s.seats, "range": s.range, "span": s.span}) }),
+        })
+    }
+
+    fn state(&self, me: usize, local: bool) -> Value {
+        let mut v = self.game.view(me);
+        v["speed"] = json!(self.speed);
+        v["speed_by"] = json!(self.speed_by);
+        v["day_secs"] = json!(DAY_SECS[self.speed.max(1) - 1]);
+        v["players"] = json!(self.players());
+        v["host"] = json!(local || self.host == Some(me));
+        v["lan"] = json!(self.lan);
+        v
+    }
+
+    fn tick(&mut self) {
+        let humans = self.humans();
+        // Playing alone, a dilemma stops the clock. With company it just waits for an answer.
+        let solo = if let [i] = humans[..] { Some(i) } else { None };
+        let (wars, had_card) = (self.game.wars.len(), solo.is_some_and(|i| self.game.airlines[i].card.is_some()));
+        self.game.step();
+        self.dirty = true;
+        let auto = if self.game.finished { Some(0) }
+            else if !had_card && solo.is_some_and(|i| self.game.airlines[i].card.is_some()) { self.before_card = self.speed; Some(0) }
+            else if self.game.wars.len() > wars && self.game.wars.last().is_some_and(|w| humans.contains(&w.b)) { Some(1) }
+            else { None };
+        if let Some(s) = auto { self.speed = s; self.speed_by = None; }
+    }
+}
+
+fn run_clock(room: Arc<Mutex<Room>>) {
+    let (mut due, mut saved) = (Instant::now(), Instant::now());
+    loop {
+        let (wait, bytes) = {
+            let mut r = room.lock().unwrap();
+            let wait = if r.speed == 0 { 0.05 } else { r.tick(); DAY_SECS[r.speed.max(1) - 1] / STEPS_PER_DAY as f64 };
+            let write = r.dirty && saved.elapsed() > SAVE_EVERY;
+            if write { r.dirty = false; saved = Instant::now(); }
+            (wait, write.then(|| r.bytes()))
         };
+        if let Some(b) = bytes {
+            let tmp = format!("{SAVE}.tmp");
+            if let Err(e) = std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, SAVE)) { eprintln!("autosave failed: {e}"); }
+        }
         due += Duration::from_secs_f64(wait);
         let now = Instant::now();
         if due > now { std::thread::sleep(due - now); } else { due = now; }
     }
 }
 
-fn save(game: &Game) {
-    let tmp = format!("{SAVE}.tmp");
-    let done = serde_json::to_vec(game).map_err(std::io::Error::other)
-        .and_then(|b| std::fs::write(&tmp, b)).and_then(|_| std::fs::rename(&tmp, SAVE));
-    if let Err(e) = done { eprintln!("autosave failed: {e}"); }
-}
-
 fn handle(mut req: Request, room: &Mutex<Room>) {
     let url = req.url().to_string();
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
     let arg = |k: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|p| p.0 == k).map(|p| p.1);
-    let seat = arg("airline").and_then(|s| s.parse().ok()).unwrap_or(0usize);
+    let header = |k: &'static str| req.headers().iter().find(|h| h.field.equiv(k)).map(|h| h.value.as_str().to_string()).unwrap_or_default();
+    let key = header("Authorization").strip_prefix("Bearer ").unwrap_or("").to_string();
+    // Checking the Host name too stops a web page from posing as this machine.
+    let host = header("Host");
+    let local = req.remote_addr().is_some_and(|a| a.ip().is_loopback())
+        && matches!(host.rsplit_once(':').map_or(host.as_str(), |h| h.0), "localhost" | "127.0.0.1");
+    // Requiring JSON makes browsers block other sites from posting here.
+    let is_json = header("Content-Type").starts_with("application/json");
     let file = |body: &'static [u8], mime: &str| (200, body.to_vec(), mime.to_string());
-    let send = |code: u16, v: Value| (code, v.to_string().into_bytes(), "application/json".to_string());
+    let send = |r: Reply| {
+        let (code, v) = match r { Ok(v) => (200, v), Err((code, e)) => (code, json!({"error": e})) };
+        (code, v.to_string().into_bytes(), "application/json".to_string())
+    };
 
     let (code, body, mime) = match (req.method().clone(), path) {
         (Method::Get, "/") => file(include_bytes!("../web/index.html"), "text/html; charset=utf-8"),
         (Method::Get, "/app.js") => file(include_bytes!("../web/app.js"), "text/javascript; charset=utf-8"),
+        (Method::Get, "/art.js") => file(include_bytes!("../web/art.js"), "text/javascript; charset=utf-8"),
         (Method::Get, "/style.css") => file(include_bytes!("../web/style.css"), "text/css; charset=utf-8"),
         (Method::Get, "/borders.json") => file(include_bytes!("../web/borders.json"), "application/json"),
-        (Method::Get, "/land.json") => file(include_bytes!("../web/land.json"), "application/json"),
-        (Method::Get, "/api/state") => {
+        (Method::Get, "/countries.json") => file(include_bytes!("../web/countries.json"), "application/json"),
+        (Method::Get, "/api/world") => send(Ok(Room::world())),
+        (Method::Get, "/api/lobby") => send(Ok(room.lock().unwrap().lobby(local))),
+        (Method::Get, "/api/state" | "/api/quote" | "/api/ideas") => {
             let r = room.lock().unwrap();
-            if seat >= r.game.airlines.len() { send(404, json!({"error": "No such airline"})) } else {
-                let mut v = r.game.view(seat);
-                v["speed"] = json!(r.speed);
-                v["day_secs"] = json!(DAY_SECS[r.speed.max(1) - 1]);
-                send(200, v)
-            }
+            send(match (r.seat_of(&key), path) {
+                (None, _) => no(401, "Join the game first"),
+                (Some(me), "/api/state") => Ok(r.state(me, local)),
+                (Some(me), "/api/ideas") => Ok(r.game.ideas(me)),
+                (Some(me), _) => match (arg("a").and_then(world::airport), arg("b").and_then(world::airport)) {
+                    (Some(a), Some(b)) if a != b => Ok(r.game.quote(me, a, b)),
+                    _ => no(400, "Need two different airports"),
+                },
+            })
         }
-        (Method::Get, "/api/quote") => {
-            let r = room.lock().unwrap();
-            match (arg("a").and_then(world::airport), arg("b").and_then(world::airport)) {
-                (Some(a), Some(b)) if a != b && seat < r.game.airlines.len() => send(200, r.game.quote(seat, a, b)),
-                _ => send(400, json!({"error": "Need two different airports"})),
-            }
-        }
-        (Method::Post, "/api/cmd" | "/api/speed" | "/api/new") => {
-            // Requiring JSON makes browsers block other sites from posting here.
-            let is_json = req.headers().iter().any(|h| h.field.equiv("Content-Type") && h.value.as_str().starts_with("application/json"));
+        (Method::Post, "/api/join" | "/api/leave" | "/api/release" | "/api/pair" | "/api/new" | "/api/speed" | "/api/cmd") => {
             let mut text = String::new();
             let read = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 65536), &mut text);
-            let result = if !is_json { Err("Send application/json".to_string()) }
-                else if read.is_err() { Err("Unreadable request".to_string()) }
-                else { post(path, &text, &mut room.lock().unwrap()) };
-            match result { Ok(()) => send(200, json!({"ok": true})), Err(e) => send(400, json!({"error": e})) }
+            send(match serde_json::from_str::<Value>(&text) {
+                _ if !is_json => no(400, "Send application/json"),
+                Ok(v) if read.is_ok() => { let mut r = room.lock().unwrap(); let seat = r.seat_of(&key); r.post(path, &v, seat, local) }
+                _ => no(400, "Unreadable request"),
+            })
         }
-        _ => send(404, json!({"error": "Not found"})),
+        _ => send(no(404, "Not found")),
     };
     let head = Header::from_bytes("Content-Type", mime).unwrap();
     let fresh = Header::from_bytes("Cache-Control", "no-store").unwrap();
     let _ = req.respond(Response::from_data(body).with_status_code(code).with_header(head).with_header(fresh));
-}
-
-fn post(path: &str, text: &str, r: &mut Room) -> Result<(), String> {
-    let bad = |e: serde_json::Error| format!("Bad request: {e}");
-    match path {
-        "/api/cmd" => {
-            let o: Order = serde_json::from_str(text).map_err(bad)?;
-            let answered = o.airline == 0 && matches!(o.cmd, Command::Choose { .. });
-            r.game.apply(o.airline, o.cmd)?;
-            if answered && r.speed == 0 { r.speed = r.before_card; }
-        }
-        "/api/speed" => {
-            let v: Value = serde_json::from_str(text).map_err(bad)?;
-            r.speed = v["speed"].as_u64().filter(|&s| s <= 3).ok_or("Speed is 0 to 3")? as usize;
-        }
-        _ => {
-            let v: Value = serde_json::from_str(text).map_err(bad)?;
-            let pick = world::CARRIERS.iter().position(|c| v["carrier"] == c.code).ok_or("Pick an airline")?;
-            let seed = v["seed"].as_u64().unwrap_or_else(clock_seed);
-            r.game = Game::new(seed, pick);
-            let agents = r.agents.clone();
-            seat(&mut r.game, &agents);
-            r.speed = 0;
-        }
-    }
-    Ok(())
 }
 
 /// Play whole games with every seat scripted, to check the balance.
@@ -211,7 +384,7 @@ mod tests {
         for _ in 0..days * STEPS_PER_DAY { g.step(); }
         g
     }
-    fn open(a: &str, b: &str) -> Command { Command::OpenRoute { a: a.into(), b: b.into(), kind: world::Kind::A320 } }
+    fn open(a: &str, b: &str) -> Command { Command::OpenRoute { a: a.into(), b: b.into(), kind: world::Kind::A320, borrow: false } }
 
     #[test]
     fn same_seed_same_game() {
@@ -261,5 +434,83 @@ mod tests {
         assert!(g.apply(1, Command::Bid { airport: "DAC".into(), amount: 1.05e6 }).is_err());
         g.apply(1, Command::Bid { airport: "DAC".into(), amount: 2e6 }).unwrap();
         assert_eq!(g.airlines[0].cash, cash);
+    }
+
+    fn join(r: &mut Room, airline: usize) -> String {
+        r.post("/api/join", &json!({"airline": airline}), None, false).unwrap()["key"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn seats_are_private_and_return_to_the_script() {
+        let mut r = Room::new(Game::new(1, 0), vec![], None);
+        assert!(r.game.airlines.iter().all(|a| a.ai));
+        let (a, b) = (join(&mut r, 0), join(&mut r, 2));
+        assert_ne!(a, b);
+        assert_eq!((r.seat_of(&a), r.seat_of(&b), r.seat_of(""), r.host), (Some(0), Some(2), None, Some(0)));
+        assert_eq!(r.post("/api/join", &json!({"airline": 0}), None, false).unwrap_err().0, 409);
+        assert_eq!(r.post("/api/cmd", &json!({"type": "set_upkeep", "level": "lean"}), None, false).unwrap_err().0, 401);
+        // Naming another airline in the body changes nothing.
+        r.post("/api/cmd", &json!({"type": "set_upkeep", "level": "lean", "airline": 0}), Some(2), false).unwrap();
+        assert!(r.game.airlines[0].upkeep == sim::Upkeep::Standard && r.game.airlines[2].upkeep == sim::Upkeep::Lean);
+        // Only the host, or the machine running the game, may reset or free seats.
+        assert_eq!(r.post("/api/new", &json!({"carrier": "EK"}), Some(2), false).unwrap_err().0, 403);
+        assert_eq!(r.post("/api/release", &json!({"airline": 0}), Some(2), false).unwrap_err().0, 403);
+        r.post("/api/leave", &json!({}), Some(0), false).unwrap();
+        assert!(r.game.airlines[0].ai && r.host == Some(2) && r.seat_of(&a).is_none());
+    }
+
+    #[test]
+    fn pairing_code_works_once() {
+        let mut r = Room::new(Game::new(1, 0), vec![], None);
+        let key = join(&mut r, 1);
+        let code = r.post("/api/pair", &json!({}), Some(1), false).unwrap()["code"].clone();
+        assert!(r.post("/api/join", &json!({"code": "nope"}), None, false).is_err());
+        assert_eq!(r.post("/api/join", &json!({"code": code}), None, false).unwrap()["key"], key);
+        assert!(r.post("/api/join", &json!({"code": code}), None, false).is_err());
+    }
+
+    #[test]
+    fn saves_keep_seats_and_old_saves_still_load() {
+        let mut r = Room::new(played(3, 50), vec![], None);
+        let key = join(&mut r, 3);
+        let back = Room::parse(&r.bytes()).unwrap();
+        assert!(back.seat_of(&key) == Some(3) && !back.game.airlines[3].ai && back.game.steps == r.game.steps);
+        let old = Room::parse(&serde_json::to_vec(&played(3, 50)).unwrap()).unwrap();
+        assert!(old.game.day() == 50 && old.humans().is_empty());
+    }
+
+    #[test]
+    fn cards_stop_the_clock_only_when_alone() {
+        for (company, speed) in [(false, 0), (true, 3)] {
+            let mut r = Room::new(Game::new(1, 0), vec![], None);
+            join(&mut r, 0);
+            if company { join(&mut r, 1); }
+            r.game.apply(0, open("DAC", "DXB")).unwrap();
+            r.speed = 3;
+            while r.game.airlines[0].card.is_none() { r.tick(); assert!(r.game.day() < 60); }
+            assert_eq!(r.speed, speed);
+        }
+    }
+
+    #[test]
+    fn ideas_can_be_bought_as_quoted() {
+        let mut g = played(5, 200);
+        for who in 0..world::SEATS {
+            let ideas = g.ideas(who);
+            let Some(i) = ideas.as_array().unwrap().first() else { continue };
+            let (cash, debt) = (g.airlines[who].cash, g.airlines[who].debt);
+            let kind = serde_json::from_value(i["kind"].clone()).unwrap();
+            let cmd = match i["route"].as_u64() {
+                Some(r) => Command::AddPlane { route: r as u32, kind, borrow: true },
+                None => {
+                    let code = |k: &str| world::AIRPORTS[i[k].as_u64().unwrap() as usize].code.to_string();
+                    Command::OpenRoute { a: code("a"), b: code("b"), kind, borrow: true }
+                }
+            };
+            g.apply(who, cmd).unwrap();
+            let a = &g.airlines[who];
+            assert!((a.debt - debt - i["loan"].as_f64().unwrap()).abs() < 1.0);
+            assert!((cash + a.debt - debt - i["cost"].as_f64().unwrap() - a.cash).abs() < 1.0 && a.cash > -1.0);
+        }
     }
 }

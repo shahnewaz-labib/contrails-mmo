@@ -1,6 +1,9 @@
 //! Static world data: airports, countries, plane types.
+use crate::places::MORE;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
+#[derive(Clone, Copy)]
 pub struct Airport {
     pub code: &'static str,
     pub city: &'static str,
@@ -12,18 +15,13 @@ pub struct Airport {
     pub slots: u32,
 }
 
-pub const COUNTRIES: [&str; 11] = [
-    "Bangladesh", "India", "Sri Lanka", "Maldives", "Nepal", "Pakistan",
-    "UAE", "Qatar", "Saudi Arabia", "Oman", "Kuwait",
-];
-/// Countries from this index on are Gulf states (labour corridor demand bonus).
-const GULF_FROM: usize = 6;
+pub use crate::places::COUNTRIES;
 
-const fn ap(code: &'static str, city: &'static str, country: usize, lat: f64, lon: f64, size: f64, slots: u32) -> Airport {
+pub const fn ap(code: &'static str, city: &'static str, country: usize, lat: f64, lon: f64, size: f64, slots: u32) -> Airport {
     Airport { code, city, country, lat, lon, size, slots }
 }
 
-pub const AIRPORTS: [Airport; 20] = [
+const FIRST: [Airport; 20] = [
     ap("DAC", "Dhaka", 0, 23.84, 90.40, 6.5, 9),
     ap("CGP", "Chattogram", 0, 22.25, 91.81, 2.5, 5),
     ap("CCU", "Kolkata", 1, 22.65, 88.45, 5.0, 7),
@@ -45,6 +43,17 @@ pub const AIRPORTS: [Airport; 20] = [
     ap("MCT", "Muscat", 9, 23.59, 58.28, 4.0, 6),
     ap("KWI", "Kuwait City", 10, 29.23, 47.97, 4.5, 6),
 ];
+
+const COUNT: usize = FIRST.len() + MORE.len();
+pub static AIRPORTS: [Airport; COUNT] = {
+    let mut all = [FIRST[0]; COUNT];
+    let mut i = 0;
+    while i < COUNT {
+        all[i] = if i < FIRST.len() { FIRST[i] } else { MORE[i - FIRST.len()] };
+        i += 1;
+    }
+    all
+};
 
 pub fn airport(code: &str) -> Option<usize> {
     AIRPORTS.iter().position(|a| a.code == code)
@@ -94,7 +103,17 @@ impl Kind {
     }
 }
 
-pub fn distance(a: usize, b: usize) -> f64 {
+/// (distance in km, base demand) for every pair, worked out once.
+static PAIRS: LazyLock<Vec<(f64, f64)>> = LazyLock::new(|| {
+    (0..COUNT * COUNT).map(|i| { let (a, b) = (i / COUNT, i % COUNT); let km = measure(a, b); (km, gravity(a, b, km)) }).collect()
+});
+
+pub fn distance(a: usize, b: usize) -> f64 { PAIRS[a * COUNT + b].0 }
+
+/// Base passengers per day, both directions together.
+pub fn demand(a: usize, b: usize) -> f64 { PAIRS[a * COUNT + b].1 }
+
+fn measure(a: usize, b: usize) -> f64 {
     let (p, q) = (&AIRPORTS[a], &AIRPORTS[b]);
     let (la, lb) = (p.lat.to_radians(), q.lat.to_radians());
     let dl = (q.lon - p.lon).to_radians();
@@ -105,13 +124,13 @@ pub fn distance(a: usize, b: usize) -> f64 {
 /// Reference one-way fare. A route's fare is a multiple of this.
 pub fn ref_fare(km: f64) -> f64 { 45.0 + 0.085 * km }
 
-/// Base passengers per day, both directions together.
-pub fn demand(a: usize, b: usize) -> f64 {
+fn gravity(a: usize, b: usize, km: f64) -> f64 {
     let (p, q) = (&AIRPORTS[a], &AIRPORTS[b]);
-    let km = distance(a, b);
     let far = if km > 1500.0 { (1500.0 / km).powf(0.3) } else { 1.0 };
     let near = (km / 400.0).min(1.0);
-    let corridor = if (p.country >= GULF_FROM) != (q.country >= GULF_FROM) { 1.5 }
+    // Workers fly between South Asia and the Gulf in huge numbers.
+    let (gulf, south_asia) = (|c: usize| (6..11).contains(&c), |c: usize| c < 6);
+    let corridor = if gulf(p.country) && south_asia(q.country) || south_asia(p.country) && gulf(q.country) { 1.5 }
         else if p.country == q.country { 0.65 } else { 0.95 };
     14.0 * p.size * q.size * far * near * corridor
 }
@@ -122,8 +141,8 @@ const fn carrier(code: &'static str, name: &'static str, home: &'static str, col
     Carrier { code, name, home, color }
 }
 
-/// Playable airlines. The first four you didn't pick become your rivals.
-pub const CARRIERS: [Carrier; 12] = [
+/// Playable airlines.
+pub const CARRIERS: [Carrier; 24] = [
     carrier("BG", "Biman Bangladesh", "DAC", "#00704a"),
     carrier("EK", "Emirates", "DXB", "#d0021b"),
     carrier("6E", "IndiGo", "DEL", "#2b3fbf"),
@@ -136,4 +155,20 @@ pub const CARRIERS: [Carrier; 12] = [
     carrier("RA", "Nepal Airlines", "KTM", "#b0186e"),
     carrier("WY", "Oman Air", "MCT", "#0e6f8c"),
     carrier("KU", "Kuwait Airways", "KWI", "#1d6fb8"),
+    carrier("TK", "Turkish Airlines", "IST", "#3d434c"),
+    carrier("SQ", "Singapore Airlines", "SIN", "#c96f00"),
+    carrier("BA", "British Airways", "LHR", "#5f2c91"),
+    carrier("DL", "Delta", "ATL", "#0a7fc2"),
+    carrier("ET", "Ethiopian", "ADD", "#5c7a00"),
+    carrier("LA", "LATAM", "GRU", "#c2185b"),
+    carrier("QF", "Qantas", "SYD", "#b3362b"),
+    carrier("LH", "Lufthansa", "FRA", "#17365c"),
+    carrier("AF", "Air France", "CDG", "#31479e"),
+    carrier("NH", "ANA", "HND", "#1a5fb4"),
+    carrier("CA", "Air China", "PEK", "#a3182d"),
+    carrier("KE", "Korean Air", "ICN", "#2f8fa8"),
 ];
+
+/// Seats are filled in this order after the player's own pick.
+pub const CAST: [&str; 10] = ["EK", "6E", "PK", "UL", "TK", "SQ", "BA", "DL", "BG", "ET"];
+pub const SEATS: usize = 9;

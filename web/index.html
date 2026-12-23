@@ -8,24 +8,33 @@
 </head>
 <body>
 <canvas id="map"></canvas>
-<header id="hud">
+<header id="hud" hidden>
   <button id="company" data-act="company"></button>
   <div id="stats"></div>
+  <button id="ideas" data-act="ideas"></button>
   <div id="clock">
     <span id="date"></span>
-    <button data-speed="0" title="Pause (space)">❚❚</button>
-    <button data-speed="1" title="Normal (1)">▶</button>
-    <button data-speed="2" title="Fast (2)">▶▶</button>
-    <button data-speed="3" title="Fastest (3)">▶▶▶</button>
+    <button data-speed="0" aria-label="Pause" title="Pause (space)">❚❚</button>
+    <button data-speed="1" aria-label="Normal speed" title="Normal (1)">▶</button>
+    <button data-speed="2" aria-label="Fast" title="Fast (2)">▶▶</button>
+    <button data-speed="3" aria-label="Fastest" title="Fastest (3)">▶▶▶</button>
   </div>
 </header>
 <nav id="rivals" aria-label="Airlines"></nav>
 <aside id="panel" hidden></aside>
-<section id="inbox" aria-label="Offers and auctions"></section>
-<section id="news" aria-label="News"></section>
+<section id="inbox" aria-label="Offers"></section>
+<section id="news" aria-label="News" hidden></section>
+<div id="tools" hidden>
+  <button data-act="mode" id="mode"></button>
+  <button data-act="zoom" data-args='{"f":1.5}' aria-label="Zoom in" class="z">+</button>
+  <button data-act="zoom" data-args='{"f":0.667}' aria-label="Zoom out" class="z">−</button>
+  <button data-act="home">Home</button>
+  <button data-act="globe">World</button>
+</div>
 <div id="tip" hidden></div>
 <div id="toasts" role="status"></div>
 <div id="modal" hidden></div>
+<script src="/art.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
