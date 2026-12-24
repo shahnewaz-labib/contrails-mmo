@@ -544,6 +544,7 @@ mod tests {
         assert!(why["reasons"].to_string().contains("You charge") && why["tips"][0].as_str().unwrap().starts_with("Raise the fare"), "{why}");
     }
 
+    #[test]
     fn debt_gets_dearer_and_falls_due() {
         let mut g = quiet();
         assert!((bank::rate(0.0, 1e7) - 0.08).abs() < 1e-9 && (bank::rate(1e7, 1e7) - 0.25).abs() < 1e-9 && bank::rate(5e6, 1e7) < 0.13);
