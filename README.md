@@ -1,6 +1,6 @@
 # Airline Game (working title)
 
-Run a real airline on a live world map: 24 airlines to pick from, 221 airports in 191 countries, real aircraft.
+Run a real airline on a live world map: 24 airlines to pick from, 247 airports in 191 countries, real aircraft.
 Start with two turboprops, end with an A380. Fight rivals, break promises. Highest company value after 3 game years wins (about an hour at normal speed).
 
     ./airline-game --lan      # then open http://localhost:8787
