@@ -50,7 +50,8 @@ service, better cabins, well-kept planes and kept promises raise your star ratin
 **Challenges.** Three a month, the same for every airline. Each pays cash; all three earn Gold Wings.
 
 **Economy.** Each city pair has a limited pool of daily passengers, split by fare, number of flights and
-reputation. Profit is tickets minus fuel, upkeep and office costs (which grow with the network). There is one
+reputation. Profit is tickets minus fuel, upkeep and head office costs. Those grow with
+the network, but small planes on short hops pay only a fraction of what a jet route does. There is one
 drifting world fuel price. Below zero cash for 30 days means bankruptcy protection: half the routes and all
 parked planes go, some debt is forgiven, and you keep playing.
 

@@ -229,7 +229,7 @@ impl Game {
 
     /// Share out connecting travellers over the empty seats, once a day.
     pub fn connect(&mut self) {
-        for r in &mut self.routes { (r.via, r.via_pay) = (0.0, 0.0); }
+        for r in &mut self.routes { (r.via, r.via_pay, r.feeds) = (0.0, 0.0, 0.0); }
         for who in 0..self.airlines.len() {
             // Nobody changes planes for a trip the airline flies direct.
             let mut direct = vec![false; AIRPORTS.len() * AIRPORTS.len()];
@@ -251,6 +251,7 @@ impl Game {
                         for (k, share) in [(i, p / (p + q)), (j, q / (p + q))] {
                             self.routes[k].via += people;
                             self.routes[k].via_pay += pay * share;
+                            self.routes[k].feeds += pay * (1.0 - share);
                         }
                     }
                 }
@@ -258,9 +259,10 @@ impl Game {
         }
     }
 
-    /// Connecting travellers and income a day that flying a to b could add to the rest of the network.
-    pub fn connections(&self, who: usize, a: usize, b: usize) -> (f64, f64) {
-        let (mut people, mut pay) = (0.0, 0.0);
+    /// Connecting travellers and income a day that flying a to b could add to the whole network,
+    /// and how much of that income the other routes would book.
+    pub fn connections(&self, who: usize, a: usize, b: usize) -> (f64, f64, f64) {
+        let (mut people, mut pay, mut feeds) = (0.0, 0.0, 0.0);
         for (h, x) in [(a, b), (b, a)] {
             if self.hub(who, h).is_none() { continue; }
             for r in self.routes.iter().filter(|r| r.airline == who && !r.cargo && (r.a == h || r.b == h) && (r.a, r.b) != (a.min(b), a.max(b))) {
@@ -268,9 +270,10 @@ impl Game {
                 let n = self.wanting(who, x, y, h).min((r.seats - r.pax - r.via).max(0.0));
                 people += n;
                 pay += n * Self::through_fare(x, y);
+                feeds += n * Self::through_fare(x, y) * distance(h, y) / (distance(x, h) + distance(h, y));
             }
         }
-        (people, pay)
+        (people, pay, feeds)
     }
 
     // ---- the daily round ------------------------------------------------------

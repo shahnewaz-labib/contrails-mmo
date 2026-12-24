@@ -118,6 +118,8 @@ pub struct Airline {
     #[serde(default)] pub flown: f64,
     /// Company value at the end of each day, in steps of $100K. The last entry is today's.
     #[serde(default)] pub worth: Vec<i32>,
+    /// Its routes, with small ones counting for less than 1. Sets the head office bill.
+    #[serde(default)] pub size: f64,
     /// Finished research.
     #[serde(default)] pub done: Vec<usize>,
     /// Research under way and the day it finishes.
@@ -185,8 +187,12 @@ pub struct Route {
     /// Connecting travellers offered per day, and what they'd pay.
     #[serde(default)] pub via: f64,
     #[serde(default)] pub via_pay: f64,
+    /// What those travellers pay for the other half of their trip, on your other routes.
+    #[serde(default)] pub feeds: f64,
     /// Connecting travellers actually aboard per day.
     #[serde(default)] pub linked: f64,
+    /// Its share of head office, dollars a day.
+    #[serde(default)] pub office: f64,
 }
 
 impl Route {
@@ -199,7 +205,9 @@ impl Route {
 pub struct Plan { pub fare: f64, pub service: Service }
 /// What one more plane should do, per day.
 #[derive(Clone, Copy)]
-pub struct Estimate { pub profit: f64, pub pax: f64, pub load: f64, pub linked: f64 }
+/// `profit` is for the whole airline: it has the extra head office cost (`office`) taken out, and
+/// includes what connecting travellers pay on your other routes (`feeds`).
+pub struct Estimate { pub profit: f64, pub pax: f64, pub load: f64, pub linked: f64, pub office: f64, pub feeds: f64 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Pact { pub a: usize, pub b: usize, pub deal: Deal }
@@ -259,6 +267,11 @@ pub struct Game {
 
 type Res<T = ()> = Result<T, String>;
 
+/// Head office cost a day. It grows faster than the network: big airlines are clumsy.
+fn office(size: f64) -> f64 { 3e3 * size + 2.8e3 * size * size }
+/// How much of a full route this is to run. Small planes on short hops count for a fraction.
+fn share(work: f64) -> f64 { (work / 0.5).min(1.0).powf(1.5) }
+
 fn fare_pull(fare: f64) -> f64 { (-2.6 * (fare - 1.0)).exp() }
 
 pub fn money(v: f64) -> String {
@@ -284,7 +297,7 @@ impl Game {
                 upkeep: Upkeep::Standard, opinion, heat: vec![0.0; COUNTRIES.len()], relation: vec![0.0; SEATS],
                 net: 0.0, red_days: 0, card: None, next_card: 18 + 5 * i as u32,
                 lobby_ready: vec![0; COUNTRIES.len()], cheap_fuel_until: 0, think_at: 2 + i as u32,
-                stage: 0, hubs: vec![Hub { airport: home, level: 0 }], flown: 0.0, worth: vec![], done: vec![], lab: None, contracts: vec![], next_contract: 0,
+                stage: 0, hubs: vec![Hub { airport: home, level: 0 }], flown: 0.0, worth: vec![], size: 0.0, done: vec![], lab: None, contracts: vec![], next_contract: 0,
                 month: Month::default(), wings: 0, visited: vec![AIRPORTS[home].country], plane_no: 0,
             }
         }).collect();
@@ -349,6 +362,7 @@ impl Game {
             }
             self.airlines[i].visited = seen;
         }
+        for i in 0..self.airlines.len() { self.measure(i); }
         self
     }
 
@@ -486,10 +500,11 @@ impl Game {
         let km = distance(a, b);
         let mine = self.routes.iter().find(|r| r.airline == who && r.same(a, b, cargo));
         let plan = plan.unwrap_or(mine.map_or(Plan { fare: 1.0, service: Service::Comfort }, |r| Plan { fare: r.fare, service: r.service }));
-        let (mut trips, mut seats, mut now, mut linked) = (0.0, 0.0, 0.0, 0.0);
+        let (mut trips, mut seats, mut now, mut linked, mut work) = (0.0, 0.0, 0.0, 0.0, 0.0);
         if let Some(r) = mine {
             for p in self.planes.iter().filter(|p| p.route == Some(r.id)) {
                 trips += self.trips(who, p.kind, km);
+                work += p.kind.work(self.trips(who, p.kind, km), km);
                 seats += self.trips(who, p.kind, km) * 2.0 * p.seats();
             }
             linked = r.linked;
@@ -502,33 +517,35 @@ impl Game {
             let p = draw * t.sqrt();
             (pool * p / (p + rivals + OUTSIDE)).min(s)
         };
-        let office = if mine.is_none() {
-            let n = self.routes.iter().filter(|r| r.airline == who).count() as f64;
-            (n + 1.0) * self.overhead(who, 1) - n * self.overhead(who, 0)
-        } else { 0.0 };
+        let size = self.airlines[who].size;
         if trips > 0.0 { now = pax(trips, seats); }
-        let via = if cargo { (0.0, 0.0) } else { self.connections(who, a, b) };
+        let via = if cargo { (0.0, 0.0, 0.0) } else { self.connections(who, a, b) };
         let bonus = self.bonus(who, a, b, cargo, mine.map_or(0.0, |r| r.carried));
         let (rate, handling) = if cargo { (freight_rate(km), 0.0) } else { (ref_fare(km), HANDLING) };
         KINDS.map(|k| {
             let s = k.spec();
-            if k.cargo() != cargo { return Estimate { profit: f64::NEG_INFINITY, pax: 0.0, load: 0.0, linked: 0.0 }; }
+            if k.cargo() != cargo { return Estimate { profit: f64::NEG_INFINITY, pax: 0.0, load: 0.0, linked: 0.0, office: 0.0, feeds: 0.0 }; }
             let flown = self.trips(who, k, km) * 2.0 * s.seats;
             let local = pax(trips + self.trips(who, k, km), seats + flown);
             let more = local - now;
             let extra = (via.0 - linked).max(0.0).min((seats + flown - local - linked).max(0.0));
             let via_pay = if via.0 > 0.0 { via.1 * extra / via.0 } else { 0.0 };
             let serving = if cargo { 0.0 } else { flown * service.cost() };
+            let office = office(size + share(work + k.work(self.trips(who, k, km), km)) - share(work)) - office(size);
             Estimate {
-                profit: more * (rate * plan.fare * k.premium() - handling) * bonus + via_pay - serving - self.plane_cost(who, k, km, 0, 0) - office,
+                office, feeds: if via.0 > 0.0 { via.2 * extra / via.0 } else { 0.0 }, profit: more * (rate * plan.fare * k.premium() - handling) * bonus + via_pay - serving - self.plane_cost(who, k, km, 0, 0) - office,
                 pax: local, load: ((local + linked + extra) / (seats + flown)).min(1.0), linked: linked + extra,
             }
         })
     }
 
-    /// Office cost per route per day, given the network size plus `extra` routes.
-    fn overhead(&self, who: usize, extra: usize) -> f64 {
-        3e3 + 2.8e3 * (self.routes.iter().filter(|r| r.airline == who).count() + extra) as f64
+    /// Add up an airline's network for head office, planes on order included.
+    fn measure(&mut self, who: usize) {
+        let mut work: BTreeMap<u32, (f64, f64)> = self.routes.iter().filter(|r| r.airline == who).map(|r| (r.id, (distance(r.a, r.b), 0.0))).collect();
+        for p in self.planes.iter().filter(|p| p.airline == who) {
+            if let Some((km, w)) = p.route.and_then(|id| work.get_mut(&id)) { *w += p.kind.work(self.trips(who, p.kind, *km), *km); }
+        }
+        self.airlines[who].size = work.values().map(|w| share(w.1)).sum();
     }
 
     fn economy(&mut self, dt: f64) {
@@ -537,8 +554,8 @@ impl Game {
         let mut income = vec![0.0; n];
         let m = self.routes.len();
         let (mut seats, mut dear) = (vec![0.0; m], vec![0.0; m]);
-        // Head office grows faster than the network: big airlines are clumsy.
-        let mut cost: Vec<f64> = self.routes.iter().map(|r| self.overhead(r.airline, 0)).collect();
+        let mut cost = vec![0.0; m];
+        let (mut work, mut size) = (vec![0.0; m], vec![0.0; n]);
         let index: BTreeMap<u32, usize> = self.routes.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
         for r in &mut self.routes { r.trips = 0.0; }
         // (plane, route, seats, trips) for everything in the air.
@@ -553,6 +570,7 @@ impl Game {
                     let trips = self.trips(p.airline, p.kind, km);
                     let s = trips * 2.0 * p.seats();
                     cost[i] += self.plane_cost(p.airline, p.kind, km, p.fuel, p.tanks) + if r.cargo { 0.0 } else { s * r.service.cost() };
+                    work[i] += p.kind.work(trips, km);
                     self.routes[i].trips += trips;
                     seats[i] += s;
                     dear[i] += s * p.cabin.fare() * p.kind.premium();
@@ -561,6 +579,12 @@ impl Game {
                 Some(&i) => cost[i] += idle,
                 None => income[p.airline] -= idle,
             }
+        }
+        // Head office: each route pays for its share.
+        for (i, r) in self.routes.iter().enumerate() { size[r.airline] += share(work[i]); }
+        for (i, r) in self.routes.iter_mut().enumerate() {
+            r.office = if work[i] > 0.0 { office(size[r.airline]) * share(work[i]) / size[r.airline] } else { 0.0 };
+            cost[i] += r.office;
         }
         let mut pairs: BTreeMap<(usize, usize, bool), Vec<usize>> = BTreeMap::new();
         for (i, r) in self.routes.iter().enumerate() { pairs.entry((r.a, r.b, r.cargo)).or_default().push(i); }
@@ -672,6 +696,7 @@ impl Game {
         self.grow();
         self.world_events();
         self.cards();
+        for i in 0..self.airlines.len() { self.measure(i); }
         crate::ai::run(self);
         self.keep_score();
 
@@ -1021,6 +1046,7 @@ impl Game {
         if who >= self.airlines.len() { return Err("No such airline".into()); }
         if self.finished { return Err("The game is over".into()); }
         self.execute(who, &cmd)?;
+        self.measure(who);
         self.log.push(Logged { step: self.steps, airline: who, cmd });
         Ok(())
     }
@@ -1044,7 +1070,7 @@ impl Game {
                 let rivals: Vec<usize> = self.routes.iter().filter(|r| r.same(a, b, cargo)).map(|r| r.airline).collect();
                 let id = self.id();
                 self.routes.push(Route { id, airline: who, a, b, fare: fare.unwrap_or(1.0).clamp(0.5, 1.6), matching: false, opened: day, trips: 0.0, pax: 0.0, load: 0.0, profit: 0.0,
-                    cargo, service, auto: false, carried: 0.0, medal: 0, seats: 0.0, via: 0.0, via_pay: 0.0, linked: 0.0 });
+                    cargo, service, auto: false, carried: 0.0, medal: 0, seats: 0.0, via: 0.0, via_pay: 0.0, feeds: 0.0, linked: 0.0, office: 0.0 });
                 self.station(who, id, kind, km);
                 for c in [AIRPORTS[a].country, AIRPORTS[b].country] { if !self.airlines[who].visited.contains(&c) { self.airlines[who].visited.push(c); } }
                 for &r in &rivals { self.relate(who, r, -12.0); }
@@ -1276,7 +1302,7 @@ impl Game {
                     "planes": planes.iter().map(|p| json!({"id": p.id, "kind": p.kind, "ready_in": p.ready.saturating_sub(day), "cond": p.cond})).collect::<Vec<_>>(),
                 });
                 // Rivals' books are private.
-                if r.airline == me { v["profit"] = json!(r.profit); v["matching"] = json!(r.matching); v["advice"] = json!(self.advice(r)); v["auto"] = json!(r.auto); v["seats"] = json!(r.seats); }
+                if r.airline == me { v["profit"] = json!(r.profit); v["matching"] = json!(r.matching); v["advice"] = json!(self.advice(r)); v["auto"] = json!(r.auto); v["seats"] = json!(r.seats); v["office"] = json!(r.office); v["feeds"] = json!(if r.via > 0.0 { r.feeds * r.linked / r.via } else { 0.0 }); }
                 v
             }).collect::<Vec<_>>(),
             "wars": self.wars.iter().map(|w| json!([w.a, w.b, w.ends - day])).collect::<Vec<_>>(),
@@ -1370,7 +1396,7 @@ impl Game {
             "kinds": KINDS.into_iter().zip(self.estimates(who, a, b, cargo, plan)).filter(|(k, _)| k.cargo() == cargo).map(|(k, e)| {
                 let price = self.plane_price(who, k, km);
                 json!({
-                    "kind": k, "name": k.spec().name, "seats": k.spec().seats, "price": price, "profit": e.profit, "pax": e.pax, "load": e.load, "linked": e.linked,
+                    "kind": k, "name": k.spec().name, "seats": k.spec().seats, "price": price, "profit": e.profit, "pax": e.pax, "load": e.load, "linked": e.linked, "office": e.office, "feeds": e.feeds,
                     "short": (price + fee - self.airlines[who].cash).max(0.0), "loan": self.loan_for(who, price + fee),
                     "error": self.check_kind(who, k, km).err(), "hours": km / k.spec().speed + 0.5,
                 })

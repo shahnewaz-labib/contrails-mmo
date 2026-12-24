@@ -132,6 +132,11 @@ impl Kind {
         };
         Spec { name, class, stage, seats, range, speed, price, burn, upkeep, span, best }
     }
+    /// Share of head office a plane takes up: seats times distance, where 1 is a typical jet route.
+    pub fn work(self, trips: f64, km: f64) -> f64 {
+        let seats = self.spec().seats * if self.cargo() { 5.0 } else { 1.0 };
+        trips * 2.0 * seats * km / 2.5e6
+    }
     pub fn cargo(self) -> bool { self.spec().class == Class::Freighter }
     /// Fares as a multiple of an ordinary seat.
     pub fn premium(self) -> f64 { if self == Kind::Conc { 2.6 } else { 1.0 } }

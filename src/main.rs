@@ -373,10 +373,11 @@ fn headless(games: u64) {
                 for i in 0..g.airlines.len() {
                     let a = &g.airlines[i];
                     let mine: Vec<_> = g.routes.iter().filter(|r| r.airline == i).collect();
-                    println!("  {:16} stage {} hubs {} lab {:2} wings {:2} value {:>8} cash {:>8} debt {:>7} net/d {:>7} routes {:2} planes {:2} rep {:2.0} trust {:2.0} load {:.2}",
+                    println!("  {:16} stage {} hubs {} lab {:2} wings {:2} value {:>8} cash {:>8} debt {:>7} net/d {:>7} routes {:2} planes {:2} rep {:2.0} trust {:2.0} load {:.2} short {:2} size {:.1}",
                         a.name, a.stage, a.hubs.len(), a.done.len(), a.wings, money(g.value(i)), money(a.cash), money(a.debt), money(a.net), mine.len(),
                         g.planes.iter().filter(|p| p.airline == i).count(), a.rep, a.trust,
-                        mine.iter().map(|r| r.load).sum::<f64>() / mine.len().max(1) as f64);
+                        mine.iter().map(|r| r.load).sum::<f64>() / mine.len().max(1) as f64,
+                        mine.iter().filter(|r| world::distance(r.a, r.b) < 1200.0).count(), a.size);
                 }
             }
         }
@@ -605,6 +606,28 @@ mod tests {
             assert!((a.worth[40] as f64 * 1e5 - g.value(i)).abs() < 1e5);
         }
         assert_eq!(g.view(0)["airlines"][1]["trend"].as_array().unwrap().len(), 31);
+    }
+
+    #[test]
+    fn small_routes_pay_little_head_office() {
+        let mut g = Game::new(1, 0);
+        for i in 1..g.airlines.len() { g.airlines[i].ai = false; }
+        g.airlines[0].cash = 900e6;
+        g.airlines[0].stage = 5;
+        for b in ["DXB", "SIN", "BKK", "DEL", "HKG", "RUH"] { g.apply(0, open("DAC", b)).unwrap(); }
+        let (a, b) = (world::airport("DAC").unwrap(), world::airport("KTM").unwrap());
+        let of = |g: &Game, k: world::Kind| g.quote(0, a, b, false, None)["kinds"].as_array().unwrap().iter().find(|q| q["kind"] == json!(k)).unwrap().clone();
+        let (small, big) = (of(&g, world::Kind::Atr42), of(&g, world::Kind::A320));
+        assert!(small["profit"].as_f64().unwrap() > 0.0, "a turboprop can make a living");
+        assert!(small["office"].as_f64().unwrap() * 4.0 < big["office"].as_f64().unwrap());
+        // What was quoted is what gets billed.
+        for _ in 0..16 * 8 { g.step(); }
+        let before: f64 = g.routes.iter().filter(|r| r.airline == 0).map(|r| r.office).sum();
+        let quoted = of(&g, world::Kind::Atr42)["office"].as_f64().unwrap();
+        g.apply(0, Command::OpenRoute { a: "DAC".into(), b: "KTM".into(), kind: world::Kind::Atr42, borrow: false, fare: None, service: Default::default() }).unwrap();
+        for _ in 0..12 * 8 { g.step(); }
+        let after: f64 = g.routes.iter().filter(|r| r.airline == 0).map(|r| r.office).sum();
+        assert!((after - before - quoted).abs() < 0.02 * before, "{before} + {quoted} != {after}");
     }
 
     #[test]
