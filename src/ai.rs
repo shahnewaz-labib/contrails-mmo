@@ -134,11 +134,12 @@ fn auctions(g: &mut Game, i: usize) {
 
 /// Is this airport in or next to the network?
 fn wants(g: &Game, i: usize, ap: usize) -> bool {
+    let look = g.lookup();
     g.hub(i, ap).is_none() && !g.held.iter().any(|h| h.airline == i && h.airport == ap)
         && g.airlines[i].hubs.iter().map(|h| h.airport).any(|h| {
             // Is there a good route here that only lacks this slot?
             h != ap && !g.routes.iter().any(|r| r.airline == i && (r.a, r.b) == (h.min(ap), h.max(ap)))
-                && KINDS.iter().zip(g.estimates(i, h, ap, false, None)).any(|(&k, e)| e.profit > 25e3 && g.check_kind(i, k, distance(h, ap)).is_ok())
+                && KINDS.iter().zip(g.estimates_in(&look, i, h, ap, false, None)).any(|(&k, e)| e.profit > 25e3 && g.check_kind_in(&look, i, k, distance(h, ap)).is_ok())
         })
 }
 
@@ -170,6 +171,8 @@ fn expand(g: &mut Game, i: usize) -> bool {
     // Score = payback speed. New routes must touch the network.
     let mut best: Option<(f64, Command, f64)> = None;
     let mut blocked: Option<(f64, usize)> = None;
+    // Nothing changes until the purchase at the end.
+    let look = g.lookup();
     let hubs: Vec<usize> = me.hubs.iter().map(|h| h.airport).collect();
     // Loyal airlines pamper passengers; aggressive ones pack them in.
     let service = if me.loyalty > 0.7 { Service::Premium } else if me.aggression > 0.7 { Service::Basic } else { Service::Comfort };
@@ -180,14 +183,14 @@ fn expand(g: &mut Game, i: usize) -> bool {
             let (x, y) = (h.min(b), h.max(b));
             for cargo in [false, true] {
                 if cargo && g.stage(i) < 3 { continue; }
-                let mine = g.routes.iter().find(|r| r.airline == i && r.same(x, y, cargo));
+                let mine = look.routes_of(i).iter().map(|&k| &g.routes[k]).find(|r| r.same(x, y, cargo));
                 // Give a fresh route time to prove itself.
                 if mine.is_some_and(|r| g.day() < r.opened + 25 || r.load < 0.8) { continue; }
-                let fee = if mine.is_some() { Ok(0.0) } else { g.check_open(i, x, y, cargo) };
+                let fee = if mine.is_some() { Ok(0.0) } else { g.check_open_in(&look, i, x, y, cargo) };
                 let km = distance(x, y);
-                for (kind, e) in KINDS.into_iter().zip(g.estimates(i, x, y, cargo, None)) {
-                    if e.profit < 5e3 || g.check_kind(i, kind, km).is_err() { continue; }
-                    let price = g.plane_price(i, kind, km);
+                for (kind, e) in KINDS.into_iter().zip(g.estimates_in(&look, i, x, y, cargo, None)) {
+                    if e.profit < 5e3 || g.check_kind_in(&look, i, kind, km).is_err() { continue; }
+                    let price = g.plane_price_in(&look, i, kind, km);
                     let score = e.profit / (kind.spec().price.min(price + 4e6) + 2e6);
                     match &fee {
                         Err(e) if e.contains("non-compete") => {

@@ -261,11 +261,12 @@ impl Game {
 
     /// Connecting travellers and income a day that flying a to b could add to the whole network,
     /// and how much of that income the other routes would book.
-    pub fn connections(&self, who: usize, a: usize, b: usize) -> (f64, f64, f64) {
+    pub fn connections(&self, who: usize, a: usize, b: usize) -> (f64, f64, f64) { self.connections_in(&self.lookup(), who, a, b) }
+    pub fn connections_in(&self, look: &Lookup, who: usize, a: usize, b: usize) -> (f64, f64, f64) {
         let (mut people, mut pay, mut feeds) = (0.0, 0.0, 0.0);
         for (h, x) in [(a, b), (b, a)] {
             if self.hub(who, h).is_none() { continue; }
-            for r in self.routes.iter().filter(|r| r.airline == who && !r.cargo && (r.a == h || r.b == h) && (r.a, r.b) != (a.min(b), a.max(b))) {
+            for r in look.routes_of(who).iter().map(|&i| &self.routes[i]).filter(|r| r.airline == who && !r.cargo && (r.a == h || r.b == h) && (r.a, r.b) != (a.min(b), a.max(b))) {
                 let y = r.a + r.b - h;
                 let n = self.wanting(who, x, y, h).min((r.seats - r.pax - r.via).max(0.0));
                 people += n;
