@@ -88,6 +88,7 @@ Send the key with everything else as `Authorization: Bearer <key>`:
     GET  /api/history                            # everyone's company value, day by day, in steps of $100K
     GET  /api/paper                              # this month's front page; ?no=12 for an old one
     GET  /api/ideas                              # best investments within reach
+    GET  /api/fits?plane=3                       # where that plane would earn most, and how each hub does for it
     GET  /api/deal?with=1&deal=codeshare         # what a deal would do for each side; or deal=non_compete
     GET  /api/quote?a=DXB&b=DAC                  # also &cargo=1, &fare=1.25&service=premium
     POST /api/cmd   {"type":"open_route","a":"DXB","b":"DAC","kind":"a320","borrow":true}
@@ -101,6 +102,7 @@ Send the key with everything else as `Authorization: Bearer <key>`:
 - `src/deals.rs` codeshares and non-competes: what they're worth, terms, answers
 - `src/growth.rs` career, hubs, connections, research, upgrades, contracts, challenges
 - `src/paper.rs` The Contrail: turns each month's events into a front page (`--headless 1 --papers` prints them)
+- `src/fits.rs` where one plane would earn most, from every hub
 - `src/insight.rs` why a route loses money, and what to try
 - `src/ai.rs` scripted rivals
 - `src/main.rs` seats, clock, web server, and `--headless N` to play N scripted games for balance checks

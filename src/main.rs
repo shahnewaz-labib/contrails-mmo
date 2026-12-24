@@ -1,6 +1,7 @@
 mod ai;
 mod deals;
 mod growth;
+mod fits;
 mod insight;
 mod paper;
 mod places;
@@ -350,7 +351,7 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
         (Method::Get, "/countries.json") => file(include_bytes!("../web/countries.json"), "application/json"),
         (Method::Get, "/api/world") => send(Ok(Room::world())),
         (Method::Get, "/api/lobby") => send(Ok(room.lock().unwrap().lobby(local))),
-        (Method::Get, "/api/state" | "/api/quote" | "/api/ideas" | "/api/history" | "/api/deal" | "/api/paper") => {
+        (Method::Get, "/api/state" | "/api/quote" | "/api/ideas" | "/api/fits" | "/api/history" | "/api/deal" | "/api/paper") => {
             let r = room.lock().unwrap();
             send(match (r.seat_of(&key), path) {
                 (None, _) => no(401, "Join the game first"),
@@ -369,6 +370,7 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
                     _ => no(400, "Say who with and which deal"),
                 },
                 (Some(me), "/api/ideas") => Ok(r.game.ideas(me)),
+                (Some(me), "/api/fits") => arg("plane").and_then(|p| p.parse().ok()).and_then(|p| r.game.fits(me, p)).ok_or((404, "That isn't your plane".to_string())),
                 (Some(me), _) => match (arg("a").and_then(world::airport), arg("b").and_then(world::airport)) {
                     (Some(a), Some(b)) if a != b => {
                         let service = arg("service").and_then(|s| serde_json::from_value(json!(s)).ok());
@@ -688,6 +690,38 @@ mod tests {
             assert!((a.debt - debt - i["loan"].as_f64().unwrap()).abs() < 1.0);
             assert!((cash + a.debt - debt - i["cost"].as_f64().unwrap() - a.cash).abs() < 1.0 && a.cash > -1.0);
         }
+    }
+
+    #[test]
+    fn a_parked_plane_is_shown_where_it_can_go() {
+        let mut g = played(5, 200);
+        let (mut opened, mut joined) = (0, 0);
+        for who in 0..world::SEATS {
+            let Some(id) = g.planes.iter().find(|p| p.airline == who && !p.kind.cargo()).map(|p| p.id) else { continue };
+            let k = g.planes.iter().position(|p| p.id == id).unwrap();
+            g.planes[k].route = None;
+            g.airlines[who].cash += 50e6;
+            let f = g.fits(who, id).unwrap();
+            assert_eq!(f["hubs"].as_array().unwrap().len(), g.airlines[who].hubs.len());
+            let list = f["routes"].as_array().unwrap();
+            assert!(list.windows(2).all(|w| w[0]["profit"].as_f64() >= w[1]["profit"].as_f64()));
+            for h in f["hubs"].as_array().unwrap() {
+                assert_eq!(h["pays"].as_bool().unwrap(), list.iter().any(|r| r["a"] == h["hub"] || r["b"] == h["hub"]));
+            }
+            for i in list {
+                let mut g = g.clone();
+                let (cash, planes) = (g.airlines[who].cash, g.planes.len());
+                let code = |k: &str| world::AIRPORTS[i[k].as_u64().unwrap() as usize].code.to_string();
+                match i["route"].as_u64() {
+                    Some(r) => { joined += 1; g.apply(who, Command::Assign { plane: id, route: Some(r as u32) }).unwrap(); }
+                    None => { opened += 1; g.apply(who, Command::OpenRoute { a: code("a"), b: code("b"), kind: g.planes[k].kind, borrow: false, fare: None, service: growth::Service::Comfort }).unwrap(); }
+                }
+                assert!((cash - i["cost"].as_f64().unwrap() - g.airlines[who].cash).abs() < 1.0);
+                assert_eq!(g.planes.len(), planes);
+            }
+            assert!(g.fits((who + 1) % world::SEATS, id).is_none());
+        }
+        assert!(opened > 0 && joined > 0, "{opened} {joined}");
     }
 
     #[test]

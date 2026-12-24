@@ -6,7 +6,7 @@ const usd = v => { const s = v < 0 ? '−' : '', a = Math.abs(v); return s + (a 
 const gain = v => `<span class="${v < 0 ? 'bad' : 'good'}">${v < 0 ? '' : '+'}${usd(v)}</span>`;
 const model = kind => WORLD.kinds.find(k => k.kind === kind);
 
-let WORLD = null, S = null, L = null, sel = null, quote = null, ideas = null, view = null, drag = null, hover = null;
+let WORLD = null, S = null, L = null, sel = null, quote = null, ideas = null, fits = null, view = null, drag = null, hover = null;
 let past = null, askedPast = 0; // everyone's value, day by day, for the race chart
 let seenNews = null, pressing = false, intro = false, pairCode = null, lastSpeed = 1, visual = 0, lastFrame = 0;
 const legs = new Map();
@@ -566,6 +566,7 @@ async function refresh() {
   const s = sel;
   if (racing()) { askedPast = Date.now(); const h = await get('/api/history'); if (S && h) { past = h; render(); } }
   if (s?.type === 'ideas' || picking) { const list = await get('/api/ideas'); if (S && (picking || sel === s)) { ideas = list; render(); } }
+  if (s?.type === 'plane' && S.fleet.some(p => p.id === s.id)) { const f = await get(`/api/fits?plane=${s.id}`); if (S && f && sel === s) { fits = f; render(); } }
   const r = s?.type === 'route' && S.routes.find(q => q.id === s.id);
   if (s?.type === 'plan' || (r && r.airline === S.me)) {
     const q = await getQuote(r ? r.a : s.a, r ? r.b : s.b, r ? r.cargo : s.cargo, s.type === 'plan' ? s : null);
@@ -748,9 +749,9 @@ const PAGES = {
   },
   plane() {
     const p = S.fleet.find(q => q.id === sel.id); if (!p) return null;
-    const k = model(p.kind), r = S.routes.find(q => q.id === p.route), me = S.airlines[S.me], options = mineRoutes().filter(q => q.id !== p.route && q.cargo === !!k.cargo && q.km <= p.range).sort((x, y) => y.load - x.load).slice(0, 5);
+    const k = model(p.kind), r = S.routes.find(q => q.id === p.route), me = S.airlines[S.me];
     return { icon: 'plane', tint: 'blue', title: k.name, sub: reg(p), html: box(photo(p.kind, me.color, 0, 'big') + `<div class="chips">${r ? chip(ends(r).map(code).join(' → '), 'blue', 'plane') : chip('Parked', 'red')}${p.cond < 45 ? chip('Worn out', 'red', 'alert') : ''}</div>` + stats([[k.cargo ? 'Tonnes' : 'Seats', p.seats], ['Range', `${Math.round(p.range).toLocaleString('en')} km`], ['Speed', `${k.speed} km/h`]]) + row('Condition', `${Math.round(p.cond)}%`) + bar(p.cond, p.cond < 45 ? '#c3203a' : '#1aa867') + row('Flights', people(p.flights)) + row('Lifetime profit', gain(p.earned)))
-      + upgrades([p]) + (options.length ? label(r ? 'Move it to' : 'Give it a route') + list(options.map(q => li(tint('route', 'teal'), ends(q).map(code).join(' → '), `${Math.round(q.load * 100)}% full`, 'Assign', 'assign', { plane: p.id, route: q.id })).join('')) : '')
+      + fitsHtml(p, r) + upgrades([p])
       + `<div class="acts">${r ? btn('assign', 'Park it', { plane: p.id, route: null }) + btn('route', 'View route', { id: r.id }) : btn('sell_plane', `Sell for ${usd(p.resale)}`, { kind: p.kind, plane: p.id }, 'quiet', !!p.ready_in)}</div>` };
   },
   model() {
@@ -1121,6 +1122,18 @@ function showRoute(a, b, cargo = false, kind = null) {
   const isHub = i => S.growth.hubs.some(h => h.airport === i);
   if (!isHub(a) && isHub(b)) [a, b] = [b, a];
   select({ type: 'plan', a, b, cargo, kind, step: 1, fare: 1, service: 'comfort' });
+}
+/** Where this plane would earn most, and a word on every hub that has nothing for it. */
+function fitsHtml(p, r) {
+  const f = fits?.plane === p.id ? fits : null, head = label(r ? 'Move it to' : 'Give it a route');
+  if (!f) return head + '<p class="dim">Asking your planners…</p>';
+  if (f.only) return head + note('It’s the only plane on its route. Close the route to use it somewhere else.');
+  const dry = r ? [] : f.hubs.filter(h => !h.pays);
+  return head + (f.routes.length ? list(f.routes.map(i => {
+    const far = i.a === i.hub ? i.b : i.a, old = i.route !== null;
+    return li(tint(i.cargo ? 'box' : old ? 'route' : 'plus', old ? 'teal' : 'green'), `${old ? r ? 'Move to' : 'Add to' : 'Open'} ${code(i.hub)} → ${code(far)}`, `${old ? `You fly this, ${Math.round(i.load * 100)}% full` : `New route, ${i.cost ? `${usd(i.cost)} in slot fees` : 'no slot fees'}`}${i.rivals ? `<br><span class="bad">${i.rivals} rival${i.rivals > 1 ? 's' : ''} there</span>` : ''}`, `${gain(i.profit)}<small>${r ? 'more a day' : 'a day'}</small>`, old ? 'assign' : 'idea', old ? { plane: p.id, route: i.route } : i);
+  }).join('')) + `<p class="dim">Estimates of what this plane would add.${r ? ' Park it to see new routes too.' : ''}</p>` : r ? note('It earns most where it is. Park it to see new routes too.', 'ok') : '')
+    + (dry.length ? note(dry.map(h => h.to === null ? `<b>${code(h.hub)}</b>: no route you can open is within its range.` : `<b>${code(h.hub)}</b>: nothing pays for this plane. Its best, ${code(h.to)}, would ${h.best < 0 ? `lose ${usd(-h.best)} a day` : 'barely break even'}.`).join('<br>'), 'info') : '');
 }
 const page = type => a => select(sel?.type === type && ROOTS.includes(type) ? null : { type, ...a });
 const ACTIONS = {
