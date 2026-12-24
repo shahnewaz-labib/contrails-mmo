@@ -1,5 +1,6 @@
 //! Scripted rivals. They see the game and act through `Game::apply`, exactly
 //! like a human or an LLM agent, so swapping one out later touches nothing else.
+use crate::deals::*;
 use crate::growth::*;
 use crate::sim::*;
 use crate::world::*;
@@ -54,18 +55,23 @@ fn think(g: &mut Game, i: usize) {
 
 fn a_broke(g: &Game, i: usize) -> bool { g.airlines[i].cash < 1e6 }
 
+/// Answer offers on what they're worth, and name a price when the price is the only problem.
 fn offers(g: &mut Game, i: usize) {
-    let list: Vec<Offer> = g.offers.iter().filter(|o| o.to == i).cloned().collect();
-    for o in list {
-        let trust = g.airlines[o.from].trust;
-        let like = g.airlines[i].relation[o.from];
-        let score = (trust - 50.0) + like * 0.8 + 12.0 * g.airlines[i].loyalty - 15.0 * g.airlines[i].aggression
-            + if o.deal == Deal::Codeshare { 6.0 } else { 0.0 } + (g.rand() - 0.5) * 16.0;
-        let accept = score > 0.0;
-        let _ = g.apply(i, Command::Respond { offer: o.id, accept });
-        if accept { say(g, i, &["Deal. Don't make me regret it.", "To a long and profitable friendship.", "My lawyers love you already."]); }
-        else if trust < 45.0 { say(g, i, &["I read the news. Your word is worth nothing.", "Sign with you? After what you did?"]); }
-        else { say(g, i, &["Not at this price.", "Come back when you're bigger.", "I don't think I need you."]); }
+    for o in g.offers.iter().filter(|o| o.to == i).cloned().collect::<Vec<_>>() {
+        let w = g.worth_of(&g.lookup(), &o);
+        let (score, why) = g.verdict(i, o.from, &w, o.pay);
+        if score > 0.0 && g.apply(i, Command::Respond { offer: o.id, accept: true }).is_ok() {
+            say(g, i, &["Deal. Don't make me regret it.", "To a long and profitable friendship.", "My lawyers love you already."]);
+            continue;
+        }
+        // Would money fix it, and could they afford that?
+        let pay = neat(o.pay + 1.25 * -score + 1e3);
+        if !o.counter && score > -1e8 && g.verdict(i, o.from, &w, pay).0 > 0.0 && pay < 0.7 * w.net().1 {
+            if g.apply(i, Command::Counter { offer: o.id, pay, free: false }).is_ok() { say(g, i, &["Make it worth our while.", "Close. Add some money.", "Nearly. Our accountants want more."]); }
+            continue;
+        }
+        let _ = g.apply(i, Command::Respond { offer: o.id, accept: false });
+        say(g, i, &[&why]);
     }
 }
 
@@ -111,14 +117,26 @@ fn wars(g: &mut Game, i: usize) {
     }
 }
 
+/// Look for the airline worth having a deal with, and offer one both would want.
 fn diplomacy(g: &mut Game, i: usize) {
-    if g.day() < 30 || g.rand() > 0.10 { return; }
-    let mut other = g.pick(g.airlines.len() - 1);
-    if other >= i { other += 1; }
-    if g.airlines[i].relation[other] < -15.0 || g.airlines[other].trust < 45.0 { return; }
-    // Aggressive airlines want partners; cautious ones want borders.
-    let deal = if g.rand() < 0.4 + 0.3 * g.airlines[i].aggression { Deal::Codeshare } else { Deal::NonCompete };
-    let _ = g.apply(i, Command::Propose { to: other, deal });
+    if g.day() < 30 || g.offers.iter().any(|o| o.from == i) || g.rand() > 0.25 { return; }
+    let look = g.lookup();
+    let mut best: Option<(f64, usize, Deal, f64)> = None;
+    for other in 0..g.airlines.len() {
+        // Two offers at a time is plenty for anyone.
+        if other == i || g.airlines[other].trust < 45.0 || g.offers.iter().filter(|o| o.to == other).count() > 1 { continue; }
+        for deal in [Deal::Codeshare, Deal::NonCompete] {
+            if g.check_deal(i, other, deal).is_err() || g.snubs.iter().any(|s| s.deal == deal && (s.from, s.to) == (i, other)) { continue; }
+            let w = g.worth(&look, i, other, deal);
+            let (mine, theirs) = w.net();
+            if mine + theirs < 3e3 { continue; }
+            // Pay them if they'd need persuading. Ask for a cut if they get far more out of it.
+            let pay = if theirs < 4e3 { neat(5e3 - theirs) } else if theirs > 2.0 * mine.max(1.0) { -neat((theirs - mine) * 0.3 * (0.5 + g.airlines[i].aggression)) } else { 0.0 };
+            let score = g.verdict(i, other, &w, -pay).0;
+            if score > 2e3 && best.as_ref().is_none_or(|b| score > b.0) { best = Some((score, other, deal, pay)); }
+        }
+    }
+    if let Some((_, to, deal, pay)) = best { let _ = g.apply(i, Command::Propose { to, deal, pay }); }
 }
 
 fn auctions(g: &mut Game, i: usize) {
@@ -194,7 +212,7 @@ fn expand(g: &mut Game, i: usize) -> bool {
                     let score = e.profit / (kind.spec().price.min(price + 4e6) + 2e6);
                     match &fee {
                         Err(e) if e.contains("non-compete") => {
-                            let owner = g.routes.iter().find(|r| r.airline != i && r.same(x, y, cargo) && g.has_pact(i, r.airline, Deal::NonCompete)).map(|r| r.airline);
+                            let owner = g.barred(i, x, y);
                             if let Some(o) = owner && blocked.is_none_or(|(s, _)| score > s) { blocked = Some((score, o)); }
                         }
                         Err(_) => {}

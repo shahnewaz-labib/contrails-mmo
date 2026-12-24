@@ -62,9 +62,12 @@ packed airports occasionally add one.
 new routes. Carrying over half of a country's passengers (three quarters at home, once it has 5 routes) builds heat. At 100 you are
 fined and lose a route. Lobbying costs $2M a month per country.
 
-**Diplomacy.** Codeshares make both airlines more attractive where networks touch. Non-competes block new routes on
-top of each other. Fare wars pin shared routes at 65% fares until someone surrenders their best shared
-route, or 90 days pass. Breaking a deal costs 25 trust with everyone.
+**Diplomacy.** Deals run 180 days and can include a daily payment either way. A codeshare lets passengers change
+between the two airlines where their routes meet, and draws more people to both; you can have three partners. In a
+non-compete each side promises to leave named routes alone, or not to open a hub somewhere. Rivals offer deals that
+pay, name a price when the price is the problem, and say why when they refuse. Deals can be renewed in their last 25
+days, and letting one run out is free. Fare wars pin shared routes at 65% fares until someone surrenders their best shared
+route, or 90 days pass. Breaking a deal early costs 25 trust with everyone.
 
 **Consequences.** Planes wear out, and lean maintenance leads to incidents. Dilemma cards arrive every month or so.
 
@@ -84,6 +87,7 @@ Send the key with everything else as `Authorization: Bearer <key>`:
     GET  /api/state            # add ?seen=<version> to get just your money back until something changes
     GET  /api/history                            # everyone's company value, day by day, in steps of $100K
     GET  /api/ideas                              # best investments within reach
+    GET  /api/deal?with=1&deal=codeshare         # what a deal would do for each side; or deal=non_compete
     GET  /api/quote?a=DXB&b=DAC                  # also &cargo=1, &fare=1.25&service=premium
     POST /api/cmd   {"type":"open_route","a":"DXB","b":"DAC","kind":"a320","borrow":true}
     POST /api/speed {"speed":0}                  # 0 to 3; people only, unless no people are playing
@@ -93,6 +97,7 @@ Send the key with everything else as `Authorization: Bearer <key>`:
 
 - `src/world.rs` aircraft, airlines, demand; `src/places.rs` countries and airports (append only)
 - `src/sim.rs` all the rules; deterministic for a given seed, commands and handovers
+- `src/deals.rs` codeshares and non-competes: what they're worth, terms, answers
 - `src/growth.rs` career, hubs, connections, research, upgrades, contracts, challenges
 - `src/ai.rs` scripted rivals
 - `src/main.rs` seats, clock, web server, and `--headless N` to play N scripted games for balance checks

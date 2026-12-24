@@ -1,4 +1,5 @@
 mod ai;
+mod deals;
 mod growth;
 mod places;
 mod sim;
@@ -14,6 +15,10 @@ use tiny_http::{Header, Method, Request, Response, Server};
 const SAVE: &str = "save.json";
 /// Real seconds per game day at speed 1, 2, 3.
 const DAY_SECS: [f64; 3] = [3.0, 1.0, 0.35];
+/// Names this version of the page, so one left open can tell it's out of date.
+static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| mark(&[include_bytes!("../web/index.html").as_slice(), include_bytes!("../web/app.js"), include_bytes!("../web/art.js"), include_bytes!("../web/land.js"), include_bytes!("../web/style.css")].concat()));
+fn mark(bytes: &[u8]) -> String { format!("{:016x}", bytes.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))) }
+
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 
 /// A player in an airline. Whoever holds the key flies the planes.
@@ -266,6 +271,7 @@ impl Room {
         }
         let mut v = self.game.view(me);
         v["version"] = json!(version);
+        v["build"] = json!(*BUILD);
         v["speed"] = json!(self.speed);
         v["speed_by"] = json!(self.speed_by);
         v["day_secs"] = json!(DAY_SECS[self.speed.max(1) - 1]);
@@ -340,12 +346,16 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
         (Method::Get, "/countries.json") => file(include_bytes!("../web/countries.json"), "application/json"),
         (Method::Get, "/api/world") => send(Ok(Room::world())),
         (Method::Get, "/api/lobby") => send(Ok(room.lock().unwrap().lobby(local))),
-        (Method::Get, "/api/state" | "/api/quote" | "/api/ideas" | "/api/history") => {
+        (Method::Get, "/api/state" | "/api/quote" | "/api/ideas" | "/api/history" | "/api/deal") => {
             let r = room.lock().unwrap();
             send(match (r.seat_of(&key), path) {
                 (None, _) => no(401, "Join the game first"),
                 (Some(me), "/api/state") => Ok(r.state(me, local, arg("seen"))),
                 (Some(_), "/api/history") => Ok(json!({"day": r.game.day(), "worth": r.game.airlines.iter().map(|a| &a.worth).collect::<Vec<_>>()})),
+                (Some(me), "/api/deal") => match (arg("with").and_then(|w| w.parse::<usize>().ok()), arg("deal").and_then(|d| serde_json::from_value(json!(d)).ok())) {
+                    (Some(with), Some(deal)) if with != me && with < r.game.airlines.len() => Ok(r.game.deal_view(me, with, deal)),
+                    _ => no(400, "Say who with and which deal"),
+                },
                 (Some(me), "/api/ideas") => Ok(r.game.ideas(me)),
                 (Some(me), _) => match (arg("a").and_then(world::airport), arg("b").and_then(world::airport)) {
                     (Some(a), Some(b)) if a != b => {
@@ -375,7 +385,7 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
         return;
     }
     // Browsers keep the page's files and ask each time whether they've changed.
-    let mark = format!("\"{:016x}\"", body.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3)));
+    let mark = format!("\"{}\"", mark(&body));
     let (code, body) = if kept == mark { (304, vec![]) } else { (200, body) };
     let check = Header::from_bytes("Cache-Control", "no-cache").unwrap();
     let tag = Header::from_bytes("ETag", mark).unwrap();
@@ -406,6 +416,11 @@ fn headless(games: u64) {
                 }
             }
         }
+        for deal in [sim::Deal::Codeshare, sim::Deal::NonCompete] {
+            let list: Vec<_> = g.pacts.iter().filter(|p| p.deal == deal).collect();
+            println!("  {} {}: {}", list.len(), deal.name(), list.iter().map(|p| format!("{}-{} {}", g.airlines[p.a].code(), g.airlines[p.b].code(), money(p.pay))).collect::<Vec<_>>().join(", "));
+        }
+        println!("  partners' travellers {:.0} of {:.0} a day", g.routes.iter().map(|r| r.shared).sum::<f64>() / 2.0, g.routes.iter().map(|r| r.pax + r.linked).sum::<f64>());
         println!("  events {seen:?}, full airports {}", (0..world::AIRPORTS.len()).filter(|&i| g.used_slots(i) >= g.slots[i]).count());
     }
 }
@@ -462,15 +477,19 @@ mod tests {
         }
     }
 
+    /// Nobody scripted, so only the test acts.
+    fn quiet() -> Game { let mut g = grown(); for a in &mut g.airlines { a.ai = false; } g }
+    fn offer(from: usize, to: usize, deal: Deal, pay: f64, stay: (deals::Stay, deals::Stay)) -> sim::Offer { sim::Offer { id: 1, from, to, deal, expires: 99, pay, stay, counter: false } }
+
     #[test]
     fn non_compete_blocks_until_broken() {
-        let mut g = grown();
+        let mut g = quiet();
         g.apply(1, open("DXB", "DAC")).unwrap();
-        g.apply(0, Command::Propose { to: 1, deal: Deal::NonCompete }).unwrap();
-        let offer = g.offers[0].id;
-        assert!(g.apply(2, Command::Respond { offer, accept: true }).is_err());
-        g.apply(1, Command::Respond { offer, accept: true }).unwrap();
-        assert!(g.apply(0, open("DAC", "DXB")).is_err());
+        let (dac, dxb) = (world::airport("DAC").unwrap(), world::airport("DXB").unwrap());
+        g.sign(offer(0, 1, Deal::NonCompete, 0.0, (deals::Stay { routes: vec![(dac.min(dxb), dac.max(dxb))], hub: Some(dxb) }, Default::default())));
+        assert!(g.apply(0, open("DAC", "DXB")).unwrap_err().contains("non-compete"));
+        assert_eq!(g.barred_hub(0, dxb), Some(1));
+        assert_eq!(g.barred_hub(1, dxb), None);
         let trust = g.airlines[0].trust;
         g.apply(0, Command::BreakDeal { with: 1, deal: Deal::NonCompete }).unwrap();
         assert!(g.airlines[0].trust < trust);
@@ -478,6 +497,44 @@ mod tests {
         g.apply(0, Command::DeclareWar { on: 1 }).unwrap();
         g.apply(1, Command::Concede { to: 0 }).unwrap();
         assert!(g.routes.iter().all(|r| r.airline == 0) && g.truce(0, 1));
+    }
+
+    #[test]
+    fn offers_are_answered_countered_and_signed() {
+        let mut g = quiet();
+        // Nothing to share yet: they have no routes.
+        assert!(g.apply(0, Command::Propose { to: 1, deal: Deal::Codeshare, pay: 0.0 }).is_err());
+        g.offers.push(offer(1, 0, Deal::Codeshare, 0.0, Default::default()));
+        assert!(g.apply(2, Command::Respond { offer: 1, accept: true }).is_err());
+        assert!(g.apply(0, Command::Counter { offer: 1, pay: f64::NAN, free: false }).is_err());
+        g.apply(0, Command::Counter { offer: 1, pay: 8e3, free: false }).unwrap();
+        let o = g.offers[0].clone();
+        assert!((o.from, o.to, o.pay, o.counter) == (0, 1, -8e3, true));
+        assert!(g.apply(1, Command::Counter { offer: o.id, pay: 0.0, free: false }).is_err());
+        g.apply(1, Command::Respond { offer: o.id, accept: true }).unwrap();
+        // The money moves, and stops when the deal runs out without costing anyone trust.
+        let (a, b) = (g.airlines[0].cash, g.airlines[1].cash);
+        for _ in 0..STEPS_PER_DAY { g.step(); }
+        assert!(((g.airlines[0].cash - a) - (g.airlines[1].cash - b) - 16e3).abs() < 2e3);
+        for _ in 0..deals::TERM * STEPS_PER_DAY { g.step(); }
+        assert!(g.pacts.is_empty() && g.airlines[0].trust >= 50.0);
+    }
+
+    #[test]
+    fn partners_are_limited_and_fill_each_others_seats() {
+        let mut g = quiet();
+        for i in 1..=deals::PARTNERS { g.sign(offer(0, i, Deal::Codeshare, 0.0, Default::default())); }
+        assert!(g.check_deal(0, 5, Deal::Codeshare).unwrap_err().contains("limit"));
+        let mut g = played(3, 500);
+        g.pacts.clear();
+        let look = g.lookup();
+        let (x, y) = (0..9).flat_map(|x| (0..x).map(move |y| (y, x))).max_by(|&(a, b), &(c, d)| { let v = |p, q| g.flows(&look, p, q, &mut g.spare()).iter().map(|f| f.people).sum::<f64>(); v(a, b).total_cmp(&v(c, d)) }).unwrap();
+        let w = g.worth(&look, x, y, Deal::Codeshare);
+        assert!(w.gain.0 > 0.0 && w.gain.1 > 0.0 && w.meet.is_some());
+        g.sign(offer(x, y, Deal::Codeshare, 0.0, Default::default()));
+        g.connect(); g.share_travellers();
+        assert!(g.routes.iter().any(|r| r.airline == x && r.shared > 0.0) && g.routes.iter().any(|r| r.airline == y && r.shared > 0.0));
+        assert!(g.routes.iter().all(|r| r.via <= (r.seats - r.pax).max(0.0) + 1e-6));
     }
 
     #[test]

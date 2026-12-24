@@ -127,6 +127,7 @@ impl Game {
     pub fn check_hub(&self, who: usize, ap: usize) -> Result<f64, String> {
         let a = &self.airlines[who];
         if self.hub(who, ap).is_some() { return Err("That's already your hub".into()); }
+        if let Some(o) = self.barred_hub(who, ap) { return Err(format!("Your non-compete with {} rules out a hub here. Break it first", self.airlines[o].name)); }
         if a.hubs.len() >= HUBS[a.stage] {
             return Err(match HUBS.iter().position(|&n| n > a.hubs.len()) {
                 Some(s) => format!("Your next hub opens when you become a {} airline", STAGES[s]),
@@ -220,12 +221,12 @@ impl Game {
     // ---- connecting travellers ------------------------------------------------
 
     /// People a day who would fly x to y through hub `h`.
-    fn wanting(&self, who: usize, x: usize, y: usize, h: usize) -> f64 {
+    pub fn wanting(&self, who: usize, x: usize, y: usize, h: usize) -> f64 {
         let d = distance(x, y);
         if x == y || d < 450.0 || distance(x, h) + distance(h, y) > 1.5 * d { return 0.0; }
         self.pool(x, y) * 0.05 * (0.4 + self.airlines[who].rep / 100.0) * if self.has(who, 5) { 1.5 } else { 1.0 }
     }
-    fn through_fare(x: usize, y: usize) -> f64 { ref_fare(distance(x, y)) * 0.9 - 2.0 * HANDLING }
+    pub fn through_fare(x: usize, y: usize) -> f64 { ref_fare(distance(x, y)) * 0.9 - 2.0 * HANDLING }
 
     /// Share out connecting travellers over the empty seats, once a day.
     pub fn connect(&mut self) {
@@ -274,6 +275,22 @@ impl Game {
                 feeds += n * Self::through_fare(x, y) * distance(h, y) / (distance(x, h) + distance(h, y));
             }
         }
+        // And people changing to or from a codeshare partner.
+        let flies = |x: usize, p: usize, q: usize| look.on_pair(p, q).iter().any(|&i| self.routes[i].airline == x && !self.routes[i].cargo);
+        for p in self.pacts.iter().filter(|p| p.deal == Deal::Codeshare && (p.a == who || p.b == who)) {
+            let o = p.other(who);
+            for (h, x) in [(a, b), (b, a)] {
+                if self.hub(who, h).is_none() && self.hub(o, h).is_none() || flies(o, h, x) { continue; }
+                for r in look.routes_of(o).iter().map(|&i| &self.routes[i]).filter(|r| !r.cargo && (r.a == h || r.b == h)) {
+                    let y = r.a + r.b - h;
+                    let n = 0.5 * (self.wanting(who, x, y, h) + self.wanting(o, x, y, h));
+                    if n <= 0.0 || flies(who, x, y) || flies(o, x, y) || flies(who, h, y) { continue; }
+                    let n = n.min((r.seats - r.pax - r.via).max(0.0));
+                    people += n;
+                    pay += n * Self::through_fare(x, y).max(0.0) * distance(x, h) / (distance(x, h) + distance(h, y));
+                }
+            }
+        }
         (people, pay, feeds)
     }
 
@@ -281,6 +298,7 @@ impl Game {
 
     pub fn grow(&mut self) {
         self.connect();
+        self.share_travellers();
         for who in 0..self.airlines.len() {
             self.career(who);
             if let Some((t, until)) = self.airlines[who].lab && until <= self.day() {

@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const cv = $('map');
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const usd = v => { const s = v < 0 ? '−' : '', a = Math.abs(v); return s + (a >= 1e9 ? `$${(a / 1e9).toFixed(2)}B` : a >= 1e8 ? `$${Math.round(a / 1e6)}M` : a >= 1e6 ? `$${(a / 1e6).toFixed(1)}M` : a >= 1e4 ? `$${Math.round(a / 1e3)}K` : a >= 1e3 ? `$${(a / 1e3).toFixed(1)}K` : `$${Math.round(a)}`); };
+const usd = v => { const s = v < 0 ? '−' : '', a = Math.abs(v); return s + (a >= 1e9 ? `$${(a / 1e9).toFixed(2)}B` : a >= 1e8 ? `$${Math.round(a / 1e6)}M` : a >= 1e6 ? `$${(a / 1e6).toFixed(1)}M` : a >= 1e4 ? `$${Math.round(a / 1e3)}K` : a >= 1e3 ? `$${(a / 1e3).toFixed(1).replace('.0', '')}K` : `$${Math.round(a)}`); };
 const gain = v => `<span class="${v < 0 ? 'bad' : 'good'}">${v < 0 ? '' : '+'}${usd(v)}</span>`;
 const model = kind => WORLD.kinds.find(k => k.kind === kind);
 
@@ -28,7 +28,7 @@ const cmd = (type, args = {}) => post('/api/cmd', { type, ...args });
 const code = i => WORLD.airports[i].code;
 async function get(path) { try { const r = await fetch(path, { headers: auth() }); return r.ok ? await r.json() : null; } catch { return null; } }
 async function getQuote(a, b, cargo, plan) { const q = await get(`/api/quote?a=${code(a)}&b=${code(b)}${cargo ? '&cargo=1' : ''}${plan ? `&fare=${plan.fare}&service=${plan.service}` : ''}`); return q && { ...q, a, b }; }
-let polling = null, asOf = null;
+let polling = null, asOf = null, build = null;
 async function poll(fresh) {
   if (polling) { await polling; if (!fresh) return; }
   await (polling = load().catch(() => { /* retried on the next poll */ }).finally(() => { polling = null; }));
@@ -45,6 +45,7 @@ async function load() {
   if (s.same) { S.self.cash = s.cash; S.self.net = s.net; return card(); } // same day, nobody did anything: only the money moved
   s.airports = WORLD.airports.map((a, i) => ({ ...a, ...s.airports[i] }));
   s.countries = WORLD.countries.map((name, i) => ({ name, ...s.countries[i] }));
+  build ??= s.build; if (s.build !== build) return location.reload(); // the game was updated
   const first = !S, before = S;
   S = s; L = null;
   if (first) { ['card', 'top', 'dock', 'tools'].forEach(id => { $(id).hidden = false; }); fit(); }
@@ -76,13 +77,13 @@ function resize() {
 const minZoom = () => Math.max(W / TAU, 120);
 function look(k, x = view.x, y = view.y) { view = { k: Math.max(minZoom(), Math.min(9000, k)), x: wrap(x), y: Math.max(-2.3, Math.min(1, y)) }; }
 function globe() { view = { k: minZoom(), x: 0.6, y: -0.45 }; }
-function fit() {
+function fit(list = null) {
   // Frame home and everywhere you fly, clear of the side panels.
-  const home = S.airlines[S.me].home, h = WORLD.airports[home], own = S.routes.filter(r => r.airline === S.me).flatMap(r => [r.a, r.b]);
+  const home = S.airlines[S.me].home, h = WORLD.airports[home], own = list || S.routes.filter(r => r.airline === S.me).flatMap(r => [r.a, r.b]);
   let x0 = -0.62, x1 = 0.22, y0 = -0.24, y1 = 0.3;
   const [hx, hy] = merc(h.lon, h.lat);
   for (const i of own) { const [x, y] = merc(WORLD.airports[i].lon, WORLD.airports[i].lat), d = wrap(x - hx); x0 = Math.min(x0, d); x1 = Math.max(x1, d); y0 = Math.min(y0, y - hy); y1 = Math.max(y1, y - hy); }
-  const [l, r] = W > 900 ? [60, sel ? 520 : 60] : [40, 40], k = Math.min((W - l - r) / (x1 - x0), (H - 200) / (y1 - y0), 1500);
+  const [l, r] = W > 900 ? [dealing ? 430 : 60, sel ? 520 : 60] : [40, 40], k = Math.min((W - l - r) / (x1 - x0), (H - 200) / (y1 - y0), 1500);
   look(k, hx + (x0 + x1) / 2 - (l - r) / 2 / Math.max(k, minZoom()), hy + (y0 + y1) / 2);
 }
 /** Pull back far enough to see where you could fly. */
@@ -212,10 +213,19 @@ function stamp(kind, color, scale, outline) {
 }
 function put(c, x, y, cos, sin, d) { cx.setTransform(cos, sin, -sin, cos, x * d, y * d); cx.drawImage(c, -c.width / 2, -c.height / 2); }
 
-const visible = () => { const focus = sel?.type === 'airline' ? sel.i : null; return S.routes.filter(r => r.airline === S.me || showRivals && !picking || r.airline === focus || sel?.type === 'route' && sel.id === r.id).sort((a, b) => (a.airline === S.me) - (b.airline === S.me)); };
+const visible = () => { if (dealing) return [...S.routes]; const focus = sel?.type === 'airline' ? sel.i : null; return S.routes.filter(r => r.airline === S.me || showRivals && !picking || r.airline === focus || sel?.type === 'route' && sel.id === r.id).sort((a, b) => (a.airline === S.me) - (b.airline === S.me)); };
 const chosen = r => sel?.type === 'route' && sel.id === r.id || peek === r.id || hover?.route === r.id;
 const losing = r => r.airline === S.me && r.profit < 0 && S.day > r.opened + 14;
 function drawRoute(g, r, w, h, fade = 1) {
+  const d = shownDeal();
+  if (d && !chosen(r)) { // an open deal: only the routes it's about stand out
+    const mine = d.mine.includes(r.id), on = mine || d.theirs.includes(r.id);
+    for (const c of curves(r, w, h)) {
+      g.beginPath(); bend(g, c); if (!on) { g.globalAlpha = 0.08; g.strokeStyle = '#33435f'; g.lineWidth = 1; g.stroke(); continue; }
+      g.globalAlpha = 0.9; g.strokeStyle = '#fff'; g.lineWidth = mine ? 8 : 5; g.stroke(); g.globalAlpha = 1; g.strokeStyle = S.airlines[r.airline].color; g.lineWidth = mine ? 4.5 : 2.4; g.stroke();
+    }
+    g.globalAlpha = 1; return;
+  }
   const focus = sel?.type === 'airline' ? sel.i : null, mine = r.airline === S.me, up = chosen(r), dash = losing(r) || r.cargo ? [6, 7] : [];
   const alpha = up ? 1 : focus !== null ? (r.airline === focus ? 0.95 : 0.08) : mine ? (picking ? 0.35 : 0.95) : 0.3;
   for (const c of curves(r, w, h)) {
@@ -226,8 +236,10 @@ function drawRoute(g, r, w, h, fade = 1) {
 }
 let order = [];
 function drawLines(pad) {
-  const [g, w, h] = begin(lines, pad); g.lineCap = 'round'; order = visible();
-  for (const r of order) if (!losing(r) && !chosen(r)) drawRoute(g, r, w, h);
+  const [g, w, h] = begin(lines, pad); g.lineCap = 'round'; order = visible(); const d = shownDeal();
+  if (d) { const rank = r => d.mine.includes(r.id) ? 2 : d.theirs.includes(r.id) ? 1 : 0; order.sort((a, b) => rank(a) - rank(b)); }
+  for (const r of order) if ((d || !losing(r)) && !chosen(r)) drawRoute(g, r, w, h);
+  if (d) order = order.filter(r => d.mine.includes(r.id) || d.theirs.includes(r.id));
 }
 
 // How smoothly the map drags on this screen. After a longer drag it goes in the server's log.
@@ -268,7 +280,7 @@ function drawSky(now) {
     const [x, y] = place(i); cx.strokeStyle = auction ? '#ffb11f' : '#d63fb8'; cx.globalAlpha = 1 - beat; cx.lineWidth = 3; cx.beginPath(); cx.arc(x, y, 10 * small + 22 * beat, 0, 7); cx.stroke();
   }
   const trails = Array.from({ length: 7 }, () => new Path2D()), stamped = [];
-  for (const up of [false, true]) for (const r of order) if (chosen(r) === up && (up || losing(r))) drawRoute(cx, r, W, H, losing(r) && S.speed ? 0.6 + 0.4 * Math.sin(now / 160) : 1);
+  for (const up of [false, true]) for (const r of order) if (chosen(r) === up && (up || losing(r) && !dealing)) drawRoute(cx, r, W, H, losing(r) && S.speed ? 0.6 + 0.4 * Math.sin(now / 160) : 1);
   // Planes are decoration: they show how busy a route is, not real positions.
   for (const r of order) {
     if (!r.planes.length || S.airports[r.a].closed || S.airports[r.b].closed || focus !== null && r.airline !== focus) continue;
@@ -298,6 +310,7 @@ function drawSky(now) {
   if ((sel?.type === 'ideas' || picking) && ideas) for (const r of ideas) if (r.route === null) for (const c of curves({ ...r, airline: 1 })) flow(() => bend(cx, c), color, 2.5, [3, 8], 40);
   if (sel?.type === 'plan') for (const c of curves({ a: sel.a, b: sel.b, airline: S.me })) for (const [style, width] of [['#fff', 7], ['#17233f', 3.5]]) flow(() => bend(cx, c), style, width, [14, 11], 40);
   if (drag?.from !== undefined && drag.moved) for (const [style, width] of [['#fff', 7], [dragQuote?.error ? '#c3203a' : color, 3.5]]) flow(() => { cx.moveTo(...place(drag.from)); cx.lineTo(drag.x, drag.y); }, style, width, [10, 9], 30);
+  for (const [h, who] of offLimits()) { const [x, y] = place(h); cx.strokeStyle = S.airlines[who].color; cx.lineWidth = 4; cx.beginPath(); cx.arc(x, y, 19, 0, 7); cx.moveTo(x - 13, y - 13); cx.lineTo(x + 13, y + 13); cx.stroke(); }
   const ring = hover?.airport ?? drag?.from;
   if (ring !== undefined) { const [x, y] = place(ring); cx.strokeStyle = '#17233f'; cx.lineWidth = 2.5; cx.beginPath(); cx.arc(x, y, 9 * Math.max(0.75, Math.min(1.1, view.k / 700)) + 6, 0, 7); cx.stroke(); }
 }
@@ -315,6 +328,7 @@ function pickShown(w, h) {
   const k = view.k, least = k < 330 ? 7 : k < 520 ? 5 : k < 800 ? 3 : k < 1250 ? 1.9 : 0, served = new Set(), mine = new Set(S.growth.hubs.map(h => h.airport));
   for (const r of S.routes) for (const i of [r.a, r.b]) if (r.airline === S.me) mine.add(i); else if (showRivals) served.add(i);
   if (sel?.type === 'airport') mine.add(sel.i);
+  for (const [h] of offLimits()) mine.add(h);
   if (sel?.type === 'plan') { mine.add(sel.a); mine.add(sel.b); }
   if (sel?.type === 'ideas') ideas?.forEach(i => { mine.add(i.a); mine.add(i.b); });
   inRange = new Set();
@@ -342,15 +356,16 @@ function drawSpots(pad) {
     cx.globalAlpha = 1;
   }
   const best = picking && ideas ? new Set(ideas.filter(i => i.route === null && i.hub === picking.from && i.cargo === picking.cargo).slice(0, 3).map(i => i.a + i.b - i.hub)) : new Set();
+  const off = new Map(offLimits());
   // Hubs and best picks get their labels first.
-  for (const [i, x, y] of [...dots].sort(([p], [q]) => hubs.has(q) - hubs.has(p) || best.has(q) - best.has(p))) {
-    const a = S.airports[i], rad = radius(i), hub = hubs.has(i), pick = best.has(i);
+  for (const [i, x, y] of [...dots].sort(([p], [q]) => off.has(q) - off.has(p) || hubs.has(q) - hubs.has(p) || best.has(q) - best.has(p))) {
+    const a = S.airports[i], rad = off.has(i) ? 21 : radius(i), no = off.get(i), hub = hubs.has(i) || no !== undefined, pick = best.has(i);
     cx.font = `800 ${hub ? 13 : 12}px Figtree, system-ui`;
-    const text = hub ? `${a.code} · ${a.city}` : a.code + (a.closed ? ` closed ${a.closed}d` : ''), tag = pick ? '★ BEST PICK' : '', w1 = cx.measureText(text).width, w = w1 + 18 + (tag ? cx.measureText(tag).width + 20 : 0), h = hub ? 25 : 22;
+    const text = no !== undefined ? `${a.code} · No hub for ${no === S.me ? 'you' : 'them'}` : hub ? `${a.code} · ${a.city}` : a.code + (a.closed ? ` closed ${a.closed}d` : ''), tag = pick ? '★ BEST PICK' : '', w1 = cx.measureText(text).width, w = w1 + 18 + (tag ? cx.measureText(tag).width + 20 : 0), h = hub ? 25 : 22;
     for (const [lx, ly] of [[x - w / 2, y + rad + 5], [x - w / 2, y - rad - 5 - h], [x + rad + 6, y - h / 2], [x - rad - 6 - w, y - h / 2]]) {
       if (taken.some(t => lx < t[0] + t[2] && lx + w > t[0] && ly < t[1] + t[3] && ly + h > t[1])) continue;
       taken.push([lx, ly, w, h]);
-      for (const [o, style] of [[2, '#17233c0c'], [1, '#17233c1c'], [0, hub ? color : '#fff']]) { cx.fillStyle = style; cx.beginPath(); cx.roundRect(lx - o, ly - o + (o && 1), w + 2 * o, h + 2 * o, h / 2 + o); cx.fill(); } // two faint rims are far cheaper than a blurred shadow
+      for (const [o, style] of [[2, '#17233c0c'], [1, '#17233c1c'], [0, no !== undefined ? S.airlines[no].color : hub ? color : '#fff']]) { cx.fillStyle = style; cx.beginPath(); cx.roundRect(lx - o, ly - o + (o && 1), w + 2 * o, h + 2 * o, h / 2 + o); cx.fill(); } // two faint rims are far cheaper than a blurred shadow
       cx.fillStyle = hub ? '#fff' : '#17233c'; cx.fillText(text, lx + 9, ly + h / 2 + 0.5);
       if (tag) { cx.fillStyle = '#d9f4e4'; cx.beginPath(); cx.roundRect(lx + w1 + 13, ly + 3, w - w1 - 17, h - 6, h / 2); cx.fill(); cx.fillStyle = '#0b6a3d'; cx.fillText(tag, lx + w1 + 20, ly + h / 2 + 0.5); }
       break;
@@ -471,7 +486,7 @@ function select(s, back) {
   if (s && sel && !back && !ROOTS.includes(s.type) && JSON.stringify(s) !== JSON.stringify(sel)) trail.push(sel); else if (!back) trail = [];
   if (s && picking) picking = null;
   if (sel?.type !== s?.type || s?.type === 'plan') { quote = null; ideas = null; }
-  sel = s; peek = null; pairCode = null;
+  sel = s; peek = null; pairCode = null; if (s) dealing = null;
   if (s?.type === 'news') readNews = S.news[0]?.id || 0;
   painted.panel = null; $('panel').innerHTML = '';
   if (s?.type === 'route') reveal(s.id);
@@ -720,14 +735,16 @@ const PAGES = {
       + list(order.map(i => line(i, before, 0, [`<i class="dot" style="background:${S.airlines[i].color}"></i>`, ''])).join('')) };
   },
   airline() {
-    const l = S.airlines[sel.i], to = sel.i, who = S.players[to], deal = (key, d, name, text) => li(tint('link', l[key] ? 'green' : 'blue'), name, text, '') + `<div class="li">${l[key] ? btn('break_deal', 'Tear it up', { with: to, deal: d }, 'quiet full') : btn('propose', l.pending.includes(d) ? 'Offer sent…' : `Offer a ${name.toLowerCase()}`, { to, deal: d }, 'blue full', l.war || l.pending.includes(d))}</div>`;
+    const l = S.airlines[sel.i], to = sel.i, who = S.players[to], deal = (d, name, text) => { const p = l.deals.find(p => p.deal === d), stay = s => [...s.routes.map(([a, b]) => `${code(a)}–${code(b)}`), ...(s.hub !== null ? [`a hub in ${city(s.hub)}`] : [])].join(', ') || 'nothing';
+      const say = p ? [`${p.ends_in} days left`, p.pay > 0 && `they pay you ${usd(p.pay)} a day`, p.pay < 0 && `you pay ${usd(-p.pay)} a day`, d === 'non_compete' && `they leave ${stay(p.they_stay)}; you leave ${stay(p.you_stay)}`].filter(Boolean).join(' · ') : text, sent = l.pending.includes(d);
+      return li(tint('link', p ? 'green' : 'blue'), name, say, '') + `<div class="li">${p && !p.renew ? btn('break_deal', 'Tear it up', { with: to, deal: d }, 'quiet full') : btn('draft', sent ? 'Offer sent…' : p ? 'Renew it' : 'See what it’s worth', { with: to, deal: d }, 'blue full', l.war || sent)}</div>`; };
     const tabs = seg('tweak', !!sel.routes, [[false, 'Overview', { routes: false }], [true, `Routes, ${l.routes}`, { routes: true }]]), month = l.value - l.trend[0] * 1e5;
     if (sel.routes) return { icon: 'person', tint: 'gold', title: l.name, sub: `${WORLD.stages[l.stage]} airline, worth ${usd(l.value)}`, html: tabs + rivalRoutes(to) };
     return { icon: 'person', tint: 'gold', title: l.name, sub: `${who === 'human' ? 'A player. ' : who === 'agent' ? 'An AI agent. ' : ''}${WORLD.stages[l.stage]} airline, worth ${usd(l.value)}`, html: tabs + `<div class="hero" style="--c:${l.color}"><div>${logo(l, 84)}<div><h3>${esc(l.name)}</h3><p>Hubs: ${l.hubs.map(code).join(', ')}</p><p>Worth ${usd(l.value)}${l.trend.length > 1 ? `, ${month < 0 ? 'down' : 'up'} ${usd(Math.abs(month))} in ${l.trend.length - 1} day${l.trend.length === 2 ? '' : 's'}` : ''}</p></div></div>${stats([['routes', l.routes], ['aircraft', l.planes], ['rating', stars(l.rep)]])}</div>`
       + (l.war ? note('<b>Fare war.</b> Shared routes are stuck at rock-bottom fares. Whoever gives in leaves their best one.', 'bad', 'flame') + btn('concede', 'Surrender', { to }, 'quiet') : '')
       + box(row('How they feel about you', who ? 'ask them' : mood(l.relation)) + bar((l.relation + 100) / 2, l.relation < 0 ? '#c3203a' : '#1aa867', true) + row('Keeps their word', `${Math.round(l.trust)}%`) + bar(l.trust, l.trust < 40 ? '#c3203a' : '#1aa867'))
-      + label('Deals') + list(deal('codeshare', 'codeshare', 'Codeshare', 'You sell each other’s seats, so both draw more passengers') + deal('non_compete', 'non_compete', 'Non-compete', 'No opening routes on top of each other'))
-      + (l.codeshare || l.non_compete ? '<p class="dim">Breaking a deal costs you 25 trust with everyone.</p>' : '')
+      + label('Deals') + list(deal('codeshare', 'Codeshare', 'Where your routes meet, you fill each other’s planes') + deal('non_compete', 'Non-compete', 'You each promise to leave certain routes or hubs alone'))
+      + (l.codeshare || l.non_compete ? '<p class="dim">Breaking a deal early costs you 25 trust with everyone. Letting it run out is free.</p>' : '')
       + (l.war ? '' : label('Hostilities') + box(`<p>${l.truce ? 'A truce is in force.' : l.shared ? `You overlap on ${l.shared} route${l.shared > 1 ? 's' : ''}.` : 'You need a shared route to start a fare war.'}</p>${btn('declare_war', `${icon('flame')} Start a fare war`, { on: to }, 'red', l.truce || !l.shared)}`))
       + (S.host && who ? btn('release', 'Hand this airline to the computer', { airline: to }, 'quiet') : '') };
   },
@@ -805,9 +822,50 @@ function render() {
   if (page) paint('panel', `<header>${trail.length ? `<button class="x" data-act="back" aria-label="Back">‹</button>` : tint(page.icon, page.tint)}<div><h2>${esc(page.title)}</h2>${page.sub ? `<p>${esc(page.sub)}</p>` : ''}</div><button class="x" data-act="shut" aria-label="Close">×</button></header><div class="scroll" data-scroll="page">${page.html}</div>${page.foot ? `<div class="foot">${page.foot}</div>` : ''}`);
   const r = peek && S.routes.find(q => q.id === peek); $('peek').hidden = !r;
   if (r) { const [a, b] = ends(r), h = health(r); paint('peek', `<button class="x" data-act="unpeek" aria-label="Close">×</button><div><h2>${code(a)} → ${code(b)}</h2><span class="dim">${city(a)} to ${city(b)}</span></div><div class="chips">${chip(h[0], h[1], h[2])}${chip(`${r.planes.length} plane${r.planes.length === 1 ? '' : 's'}`, '', 'plane')}${r.cargo ? chip('Freight', '', 'box') : ''}</div>${stats([['Load', Math.round(r.load * 100) + '%'], ['Per flight', gain(each(r))], ['Per day', gain(r.profit)]])}${btn('route', `${icon('route')} Manage route`, { id: r.id }, 'blue')}`); }
+  dealCard();
   $('pickbar').hidden = !picking;
   if (picking) paint('pickbar', `<div><b>Pick a destination</b><small>Green rings are in range of ${city(picking.from)}</small></div>${S.growth.hubs.length > 1 ? seg('pickroute', picking.from, S.growth.hubs.map(h => [h.airport, code(h.airport), { from: h.airport, cargo: picking.cargo }])) : ''}${btn('unpick', 'Cancel')}`);
   if (shop) { $('modal').hidden = false; $('modal').className = ''; modalKey = 'shop'; paint('modal', shopHtml()); }
+}
+
+// ---- deals ------------------------------------------------------------------
+// The open deal: an offer someone made you (`offer`), or one you're thinking of making (`draft`).
+let dealing = null; const ignored = new Set();
+const shownDeal = () => !dealing ? null : dealing.draft || S.offers.find(o => o.id === dealing.offer) || null;
+/** Hubs the open deal rules out, and for whom. */
+const offLimits = () => { const o = shownDeal(); return o ? [[o.they_stay.hub, o.with], [o.you_stay.hub, S.me]].filter(x => x[0] !== null) : []; };
+const DEALS = { codeshare: 'codeshare', non_compete: 'non-compete' };
+function openDeal(d) {
+  const was = dealing?.was || { ...view }; select(null); picking = null; dealing = { ...d, was }; const o = shownDeal(); if (!o) { dealing = null; return; }
+  const ids = [...o.mine, ...o.theirs], ends = S.routes.filter(r => ids.includes(r.id)).flatMap(r => [r.a, r.b]), hubs = [o.you_stay.hub, o.they_stay.hub].filter(h => h !== null);
+  if (ends.length + hubs.length) fit([...ends, ...hubs]); render();
+}
+/** Close the card and put the map back where it was. */
+function closeDeal() { if (dealing) view = dealing.was; dealing = null; }
+function pitch(o) {
+  if (o.deal === 'codeshare') return o.meet === null || o.from_to.includes(o.meet) ? '' : `You bring ${o.draft ? 'them' : 'us'} ${city(o.from_to[0])}. ${o.draft ? 'They' : 'We'}’ll take ${o.draft ? 'people' : 'them'} on to ${city(o.from_to[1])}.`;
+  const none = s => !s.routes.length && s.hub === null;
+  return none(o.they_stay) ? (o.draft ? 'They’d like you to stay away. You have nothing to fear from them.' : 'Stay off our patch and there’s something in it for you.') : none(o.you_stay) ? (o.draft ? 'You’d like them to stay away. They have nothing to fear from you.' : 'We could be flying your best routes by next month. Or not.') : (o.draft ? 'You each leave the other’s best business alone.' : 'You leave ours alone, we leave yours alone.');
+}
+function dealCard() {
+  const o = shownDeal(); if (dealing && !o) dealing = null;
+  $('deal').hidden = !o; document.body.classList.toggle('dealing', !!o); if (!o) return;
+  const l = S.airlines[o.with], me = S.airlines[S.me], name = DEALS[o.deal], share = o.deal === 'codeshare', full = share && o.partners - (o.renew ? 1 : 0) >= o.limit;
+  $('deal').style.setProperty('--c', l.color);
+  const half = (a, title, text) => `<div class="half" style="--c:${a.color}"><small>${title}</small>${text}</div>`;
+  const stays = s => `<ul>${s.routes.map(([a, b]) => `<li>${code(a)} – ${code(b)}</li>`).join('')}${s.hub !== null ? `<li>A hub in ${city(s.hub)}</li>` : ''}${s.routes.length || s.hub !== null ? '' : '<li class="dim">Nothing</li>'}</ul>`;
+  const money = v => v < 500 ? '<b>Nothing</b> yet' : `<b>+${usd(v)}</b> a day`, left = o.draft ? '' : `${Math.max(0, o.expires - S.day)} days to answer`;
+  const title = o.draft ? `${o.renew ? 'Renew' : 'Offer'} a ${name}${o.renew ? ' with' : ' to'} ${esc(l.name)}?` : o.counter ? `${esc(l.name)} name their price` : `${esc(l.name)} ${o.renew ? 'want to renew your' : share ? 'wants a' : 'offers a'} ${name}`;
+  const pay = o.pay ? note(o.pay > 0 ? `They’d pay you <b>${usd(o.pay)} a day</b>.` : `You’d pay them <b>${usd(-o.pay)} a day</b>.`, o.pay > 0 ? 'ok' : '', 'coin') : '';
+  const body = share ? `<div class="two">${half(me, 'You gain about', money(o.gain))}${half(l, 'They gain about', money(o.their_gain))}</div>`
+      + (o.gain < 500 && o.their_gain >= 500 ? note(`You gain little ${o.partners > 1 ? 'because your other partners already cover the same airports' : 'because your planes there have no spare seats'}.${o.ask ? ' Ask to be paid for it.' : ''}`) : '')
+      + `<div class="places">${Array.from({ length: Math.max(o.limit, o.partners) }, (_, i) => `<i class="${i < o.partners - (o.renew ? 1 : 0) ? 'used' : i === o.partners - (o.renew ? 1 : 0) ? 'new' : ''}"></i>`).slice(0, 8).join('')} ${full ? `You have ${o.partners}, the limit is ${o.limit}` : `Partner ${o.partners + (o.renew ? 0 : 1)} of ${o.limit}`}<span>${o.term} days</span></div>`
+    : `<div class="two">${half(l, 'They won’t open', stays(o.they_stay))}${half(me, 'You won’t open', stays(o.you_stay))}</div>`
+      + (o.gain >= 500 ? note(`Losing that business to them would cost you about ${usd(o.gain)} a day.`, 'ok') : o.their_gain >= 500 ? note(`It’s worth about ${usd(o.their_gain)} a day to them, and nothing to you.${o.ask || o.pay > 0 ? '' : ' Ask to be paid for it.'}`) : '')
+      + `<div class="places"><b>${o.term} days</b><span>Breaking it early: −25 trust</span></div>`;
+  const acts = o.draft ? (o.error ? note(esc(o.error), 'bad', 'alert') : btn('propose', 'Offer it', { to: o.with, deal: o.deal }, 'green') + (o.ask ? btn('propose', `Ask ${usd(o.ask)} a day`, { to: o.with, deal: o.deal, pay: -o.ask }, 'blue') : o.sweeten ? btn('propose', `Pay ${usd(o.sweeten)} a day too`, { to: o.with, deal: o.deal, pay: o.sweeten }, 'blue') : ''))
+    : btn('respond', 'Accept', { offer: o.id, accept: true }, 'green', full) + (o.ask ? btn('counter', `Ask for ${usd(o.ask)} a day`, { offer: o.id, pay: o.ask }, 'blue') : o.buy ? btn('counter', `Pay ${usd(o.buy)} a day instead`, { offer: o.id, pay: -o.buy, free: true }, 'blue') : '') + btn('ignore', 'Ignore', { id: o.id }, 'full');
+  paint('deal', `<button class="x" data-act="shut_deal" aria-label="Close">×</button><div class="top">${logo(l, 50)}<div><h2>${title}</h2><span class="dim">${left || 'They’ll answer within a week'}</span></div></div>${pitch(o) ? `<q>${pitch(o)}</q>` : ''}${body}${pay}<div class="acts">${acts}</div>`);
 }
 
 let peek = null, picking = null, readNews = null, dismissed = '', showRivals = true;
@@ -831,8 +889,8 @@ function update() {
   paint('bell', icon('bell') + (about ? `<span class="badge">${about}</span>` : '')); paint('gear', icon('gear')); paint('tohome', icon('target')); paint('toglobe', icon('globe'));
   paint('allroutes', `${icon('route')}${showRivals ? 'All routes' : 'Your routes'}`); paint('mode', `${icon('map')}${MODES[mode]}`);
   const parked = S.fleet.filter(p => p.route === null).length, root = sel && (ROOTS.includes(sel.type) ? sel.type : { route: 'routes', plan: 'routes', ideas: 'routes', plane: 'fleet', model: 'fleet', airline: 'rivals', career: 'company' }[(sel.type)]);
-  paint('dock', [['routes', 'route', 'Routes'], ['fleet', 'plane', 'Fleet', parked], ['company', 'trophy', 'Airline'], ['rivals', 'person', 'Rivals', S.offers.length], ['more', 'dots', 'More', g.contracts.filter(c => !c.active).length]].map(([t, i, name, b]) => `<button class="${root === t ? 'on' : ''}" ${data(t)}>${icon(i)}${name}${b ? `<span class="badge">${b}</span>` : ''}</button>`).join(''));
-  paint('inbox', S.offers.map(o => { const f = S.airlines[o.from]; return `<div class="mail">${logo(f)}<p><b>${esc(f.name)}</b> offers a ${o.deal === 'codeshare' ? 'codeshare' : 'non-compete'}.<br><span class="dim">${o.expires - S.day} days to answer</span></p><div class="acts">${btn('respond', 'Accept', { offer: o.id, accept: true }, 'green')}${btn('respond', 'Refuse', { offer: o.id, accept: false })}</div></div>`; }).join(''));
+  paint('dock', [['routes', 'route', 'Routes'], ['fleet', 'plane', 'Fleet', parked], ['company', 'trophy', 'Airline'], ['rivals', 'person', 'Rivals', S.offers.filter(o => !ignored.has(o.id)).length], ['more', 'dots', 'More', g.contracts.filter(c => !c.active).length]].map(([t, i, name, b]) => `<button class="${root === t ? 'on' : ''}" ${data(t)}>${icon(i)}${name}${b ? `<span class="badge">${b}</span>` : ''}</button>`).join(''));
+  paint('inbox', S.offers.filter(o => !ignored.has(o.id)).map(o => { const f = S.airlines[o.with], v = o.gain + o.pay; return `<div class="mail">${logo(f)}<p><b>${esc(f.name)}</b> ${o.counter ? 'want money for' : o.renew ? 'want to renew' : 'offers'} a ${DEALS[o.deal]}.<br><span class="dim">${v >= 500 ? `Worth about ${usd(v)} a day to you` : `${o.expires - S.day} days to answer`}</span></p><div class="acts">${btn('see_deal', 'See the deal', { id: o.id }, 'blue')}${btn('ignore', 'Ignore', { id: o.id })}</div></div>`; }).join(''));
   const newest = S.news[0]?.id || 0;
   if (seenNews !== null) for (const n of S.news.filter(n => n.id > seenNews).reverse())
     if (n.kind === 'war' || n.kind === 'betrayal' ? n.text.includes(me.name) : ['incident', 'politics', 'card', 'career', 'research', 'trophy', 'cargo', 'star'].includes(n.kind) ? n.who === S.me : n.kind === 'world') toast(n.text);
@@ -889,6 +947,8 @@ const ACTIONS = {
   routes: () => page('routes')({}), fleet: page('fleet'), company: () => page('company')({}), rivals: page('rivals'), more: page('more'),
   airline: a => select({ type: 'airline', i: a.i }), airport: a => select({ type: 'airport', i: a.i }), route: a => select({ type: 'route', id: a.id }), plane: a => select({ type: 'plane', id: a.id }), model: a => select({ type: 'model', kind: a.kind }),
   ideas: page('ideas'), career: page('career'), challenges: page('challenges'), contracts: page('contracts'), hubs: page('hubs'), research_page: page('research_page'), news: page('news'), settings: page('settings'),
+  see_deal: a => openDeal({ offer: a.id }), shut_deal: () => { closeDeal(); render(); }, ignore: a => { ignored.add(a.id); closeDeal(); update(); },
+  draft: async a => { const d = await get(`/api/deal?with=${a.with}&deal=${a.deal}`); if (d && S) openDeal({ draft: { ...d, draft: true } }); },
   tweak: a => { Object.assign(sel, a); render(); if (a.race) refresh(); },
   replan: a => { Object.assign(sel, a); if (a.a !== undefined || a.cargo !== undefined) quote = null; render(); refresh(); },
   step: a => { sel.step = a.step; painted.panel = null; $('panel').innerHTML = ''; render(); refresh(); },
@@ -920,6 +980,8 @@ document.addEventListener('click', async e => {
   if (ACTIONS[act]) return ACTIONS[act](args);
   const ok = await cmd(act, args);
   if (ok && act === 'buy_planes') toast(`${args.count > 1 ? `${args.count} planes` : `A ${model(args.kind).name}`} on order. Delivery in 6 days`);
+  if (ok && ['propose', 'counter'].includes(act)) toast('Sent. They’ll answer within a week');
+  if (ok && ['propose', 'counter', 'respond'].includes(act)) { closeDeal(); update(); }
   if (ok) refresh();
 });
 addEventListener('keydown', e => {
@@ -928,7 +990,7 @@ addEventListener('keydown', e => {
   if (!$('modal').hidden && $('modal').className !== 'soft') return;
   if (e.code === 'Space' && e.target.tagName !== 'BUTTON') { e.preventDefault(); if (S.speed) lastSpeed = S.speed; post('/api/speed', { speed: S.speed ? 0 : lastSpeed }); }
   else if ('123'.includes(e.key)) post('/api/speed', { speed: +e.key });
-  else if (e.key === 'Escape') { if (picking) { picking = null; update(); } else select(null); }
+  else if (e.key === 'Escape') { if (dealing) ACTIONS.shut_deal(); else if (picking) { picking = null; update(); } else select(null); }
 });
 
 addEventListener('resize', resize);

@@ -1,6 +1,7 @@
 //! The rules engine. Everyone (human, scripted rival, future LLM agent) acts
 //! only through `Game::apply`, and the world only moves through `Game::step`.
 //! Same seed + same commands = same game.
+use crate::deals::*;
 use crate::growth::*;
 use crate::world::*;
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,7 @@ use std::collections::BTreeMap;
 
 pub const STEPS_PER_DAY: u32 = 8;
 pub const GAME_DAYS: u32 = 1095;
-const OUTSIDE: f64 = 0.55; // pull of "not flying" on each city pair
+pub const OUTSIDE: f64 = 0.55; // pull of "not flying" on each city pair
 const WAR_FARE: f64 = 0.65;
 const HEAT_SHARE: f64 = 0.5;
 const BAN: f64 = -60.0;
@@ -65,7 +66,10 @@ pub enum Command {
     SetUpkeep { level: Upkeep },
     Borrow { amount: f64 },
     Repay { amount: f64 },
-    Propose { to: usize, deal: Deal },
+    /// Offer a deal. `pay` is what you'd pay them, dollars a day. Negative asks them to pay.
+    Propose { to: usize, deal: Deal, #[serde(default)] pay: f64 },
+    /// Answer an offer with different money: `pay` is what they'd pay you. With `free`, you promise nothing yourself.
+    Counter { offer: u32, pay: f64, #[serde(default)] free: bool },
     Respond { offer: u32, accept: bool },
     BreakDeal { with: usize, deal: Deal },
     DeclareWar { on: usize },
@@ -191,6 +195,8 @@ pub struct Route {
     #[serde(default)] pub feeds: f64,
     /// Connecting travellers actually aboard per day.
     #[serde(default)] pub linked: f64,
+    /// Of those offered, how many come from codeshare partners.
+    #[serde(default)] pub shared: f64,
     /// Its share of head office, dollars a day.
     #[serde(default)] pub office: f64,
 }
@@ -210,13 +216,36 @@ pub struct Plan { pub fare: f64, pub service: Service }
 pub struct Estimate { pub profit: f64, pub pax: f64, pub load: f64, pub linked: f64, pub office: f64, pub feeds: f64 }
 
 #[derive(Serialize, Deserialize, Clone)]
-pub struct Pact { pub a: usize, pub b: usize, pub deal: Deal }
+pub struct Pact { pub a: usize, pub b: usize, pub deal: Deal,
+    /// Day it runs out.
+    #[serde(default)] pub ends: u32,
+    /// Dollars a day a pays b. Negative: b pays a.
+    #[serde(default)] pub pay: f64,
+    /// What a and b promise to leave alone.
+    #[serde(default)] pub stay: (Stay, Stay),
+}
+
+impl Pact {
+    pub fn other(&self, who: usize) -> usize { if self.a == who { self.b } else { self.a } }
+    pub fn promise(&self, who: usize) -> Option<&Stay> { if self.a == who { Some(&self.stay.0) } else if self.b == who { Some(&self.stay.1) } else { None } }
+}
+
+/// A refusal, remembered so the same offer doesn't come straight back.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Snub { pub from: usize, pub to: usize, pub deal: Deal, pub until: u32 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct War { pub a: usize, pub b: usize, pub ends: u32 }
 
 #[derive(Serialize, Deserialize, Clone)]
-pub struct Offer { pub id: u32, pub from: usize, pub to: usize, pub deal: Deal, pub expires: u32 }
+pub struct Offer { pub id: u32, pub from: usize, pub to: usize, pub deal: Deal, pub expires: u32,
+    /// Dollars a day the sender would pay. Negative: the sender wants to be paid.
+    #[serde(default)] pub pay: f64,
+    /// What the sender and the receiver would promise to leave alone.
+    #[serde(default)] pub stay: (Stay, Stay),
+    /// An answer to an earlier offer. It can only be taken or left.
+    #[serde(default)] pub counter: bool,
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Auction { pub airport: usize, pub bid: f64, pub leader: Option<usize>, pub ends: u32 }
@@ -250,6 +279,7 @@ pub struct Game {
     pub wars: Vec<War>,
     pub truces: Vec<War>,
     pub offers: Vec<Offer>,
+    #[serde(default)] pub snubs: Vec<Snub>,
     pub auctions: Vec<Auction>,
     pub held: Vec<Held>,
     pub slots: Vec<u32>,
@@ -292,8 +322,10 @@ pub struct Lookup {
 }
 
 impl Lookup {
-    fn on_pair(&self, a: usize, b: usize) -> &[usize] { self.pairs.get(&(a.min(b), a.max(b))).map_or(&[], |v| v.as_slice()) }
-    fn planes(&self, route: u32) -> &[usize] { self.on_route.get(&route).map_or(&[], |v| v.as_slice()) }
+    /// How many routes `who` has at this airport.
+    pub fn touching(&self, who: usize, ap: usize) -> u32 { self.touch[who * AIRPORTS.len() + ap] }
+    pub fn on_pair(&self, a: usize, b: usize) -> &[usize] { self.pairs.get(&(a.min(b), a.max(b))).map_or(&[], |v| v.as_slice()) }
+    pub fn planes(&self, route: u32) -> &[usize] { self.on_route.get(&route).map_or(&[], |v| v.as_slice()) }
     pub fn routes_of(&self, who: usize) -> &[usize] { &self.mine[who] }
 }
 
@@ -328,7 +360,7 @@ impl Game {
         }).collect();
         let mut g = Game {
             seed, rng: seed ^ 0x9E37_79B9_7F4A_7C15, steps: 0, next_id: 1, airlines,
-            planes: vec![], routes: vec![], pacts: vec![], wars: vec![], truces: vec![], offers: vec![],
+            planes: vec![], routes: vec![], pacts: vec![], wars: vec![], truces: vec![], offers: vec![], snubs: vec![],
             auctions: vec![], held: vec![], slots: AIRPORTS.iter().map(|a| a.slots).collect(),
             closed: vec![0; AIRPORTS.len()], festive: vec![0; AIRPORTS.len()], fuel: 1.0,
             news: vec![], log: vec![], handovers: vec![], finished: false,
@@ -388,6 +420,19 @@ impl Game {
             self.airlines[i].visited = seen;
         }
         for i in 0..self.airlines.len() { self.measure(i); }
+        // Deals from before they had terms: fill in what they'd promise today, and give them a full run.
+        let look = self.lookup();
+        for k in 0..self.pacts.len() {
+            if self.pacts[k].ends > 0 { continue; }
+            // Spread out, so they don't all end on one day.
+            self.pacts[k].ends = day + 60 + (k as u32 * 29) % 120;
+            if self.pacts[k].deal == Deal::NonCompete { self.pacts[k].stay = self.worth(&look, self.pacts[k].a, self.pacts[k].b, Deal::NonCompete).stay; }
+        }
+        for k in 0..self.offers.len() {
+            let o = &self.offers[k];
+            if o.deal == Deal::NonCompete && o.stay == Default::default() { self.offers[k].stay = self.worth(&look, o.from, o.to, o.deal).stay; }
+        }
+        self.offers.retain(|o| o.deal == Deal::Codeshare || o.stay != Default::default());
         self
     }
 
@@ -521,7 +566,7 @@ impl Game {
         let (own, friends) = (own as f64, friends as f64);
         (0.4 + self.airlines[who].rep / 100.0) * (1.0 + 0.04 * own.min(6.0) + 0.08 * friends.min(4.0))
     }
-    fn pull(&self, x: &Lookup, who: usize, a: usize, b: usize, trips: f64, fare: f64, service: Service) -> f64 {
+    pub fn pull(&self, x: &Lookup, who: usize, a: usize, b: usize, trips: f64, fare: f64, service: Service) -> f64 {
         self.appeal(x, who, a, b) * trips.sqrt() * fare_pull(fare) * service.draw()
     }
     fn trips(&self, who: usize, kind: Kind, km: f64) -> f64 { kind.trips(km) * if self.has(who, 0) { 1.05 } else { 1.0 } }
@@ -687,6 +732,7 @@ impl Game {
             self.planes[k].flights += trips * 2.0 * dt;
             self.planes[k].earned += profits[i] * s / seats[i] * dt;
         }
+        for p in &self.pacts { income[p.a] -= p.pay; income[p.b] += p.pay; }
         for (i, a) in self.airlines.iter_mut().enumerate() {
             let net = income[i] - a.debt * 0.10 / 365.0;
             a.cash += net * dt;
@@ -747,7 +793,7 @@ impl Game {
             self.post("war", Some(w.a), t);
         }
         self.truces.retain(|t| t.ends > day);
-        self.offers.retain(|o| o.expires > day);
+        self.expire_deals();
         self.held.retain(|h| h.expires > day);
         self.close_auctions();
         self.grow();
@@ -1034,11 +1080,7 @@ impl Game {
         let pair = || x.on_pair(a, b).iter().map(|&i| &self.routes[i]);
         if pair().any(|r| r.airline == who && r.same(a, b, cargo)) { return Err("You already fly this".into()); }
         if self.hub(who, a).is_none() && self.hub(who, b).is_none() { return Err("Routes start from your hubs".into()); }
-        for r in pair().filter(|r| r.airline != who && r.same(a, b, cargo)) {
-            if self.has_pact(who, r.airline, Deal::NonCompete) {
-                return Err(format!("Your non-compete with {} covers this route. Break it first", self.airlines[r.airline].name));
-            }
-        }
+        if let Some(o) = self.barred(who, a, b) { return Err(format!("Your non-compete with {} covers this route. Break it first", self.airlines[o].name)); }
         let mut fee = 0.0;
         for ap in [a, b] {
             let c = AIRPORTS[ap].country;
@@ -1135,7 +1177,7 @@ impl Game {
                 }
                 let rivals: Vec<usize> = self.routes.iter().filter(|r| r.same(a, b, cargo)).map(|r| r.airline).collect();
                 let id = self.id();
-                self.routes.push(Route { id, airline: who, a, b, fare: fare.unwrap_or(1.0).clamp(0.5, 1.6), matching: false, opened: day, trips: 0.0, pax: 0.0, load: 0.0, profit: 0.0,
+                self.routes.push(Route { id, airline: who, shared: 0.0, a, b, fare: fare.unwrap_or(1.0).clamp(0.5, 1.6), matching: false, opened: day, trips: 0.0, pax: 0.0, load: 0.0, profit: 0.0,
                     cargo, service, auto: false, carried: 0.0, medal: 0, seats: 0.0, via: 0.0, via_pay: 0.0, feeds: 0.0, linked: 0.0, office: 0.0 });
                 self.station(who, id, kind, km);
                 for c in [AIRPORTS[a].country, AIRPORTS[b].country] { if !self.airlines[who].visited.contains(&c) { self.airlines[who].visited.push(c); } }
@@ -1218,26 +1260,34 @@ impl Game {
                 self.airlines[who].cash -= x;
                 self.airlines[who].debt -= x;
             }
-            Command::Propose { to, deal } => {
+            Command::Propose { to, deal, pay } => {
                 self.rival(who, to)?;
-                if self.has_pact(who, to, deal) { return Err("You already have that deal".into()); }
-                if self.at_war(who, to) { return Err("You're in a fare war".into()); }
+                self.check_deal(who, to, deal)?;
+                if !pay.is_finite() { return Err("That's not an amount".into()); }
                 if self.offers.iter().any(|o| o.from == who && o.to == to && o.deal == deal) { return Err("They're still thinking about it".into()); }
+                let w = self.worth(&self.lookup(), who, to, deal);
+                if w.gain.0 + w.gain.1 <= 0.0 { return Err(self.pointless(who, to, deal)); }
                 let id = self.id();
-                self.offers.push(Offer { id, from: who, to, deal, expires: day + 15 });
+                self.offers.push(Offer { id, from: who, to, deal, expires: day + 15, pay: pay.clamp(-MOST, MOST), stay: w.stay, counter: false });
+            }
+            Command::Counter { offer, pay, free } => {
+                let k = self.offers.iter().position(|o| o.id == offer && o.to == who).ok_or("That offer is gone")?;
+                let o = self.offers[k].clone();
+                if o.counter { return Err("That's their last word. Take it or leave it".into()); }
+                if !pay.is_finite() { return Err("That's not an amount".into()); }
+                self.offers.remove(k);
+                let id = self.id();
+                let (theirs, mine) = o.stay;
+                self.offers.push(Offer { id, from: who, to: o.from, deal: o.deal, expires: day + 15, pay: (-pay).clamp(-MOST, MOST), stay: (if free { Stay::default() } else { mine }, theirs), counter: true });
             }
             Command::Respond { offer, accept } => {
                 let k = self.offers.iter().position(|o| o.id == offer && o.to == who).ok_or("That offer is gone")?;
+                if accept { self.check_deal(who, self.offers[k].from, self.offers[k].deal)?; }
                 let o = self.offers.remove(k);
-                let (f, t) = (self.airlines[o.from].name.clone(), self.airlines[who].name.clone());
-                if accept {
-                    if self.at_war(who, o.from) { return Err("You're in a fare war".into()); }
-                    if !self.has_pact(who, o.from, o.deal) { self.pacts.push(Pact { a: o.from, b: who, deal: o.deal }); }
-                    self.offers.retain(|x| !(x.deal == o.deal && x.from == who && x.to == o.from));
-                    self.relate(who, o.from, 15.0);
-                    self.post("deal", Some(o.from), format!("{f} and {t} sign a {}.", o.deal.name()));
-                } else {
+                if accept { self.sign(o); } else {
+                    let (f, t) = (self.airlines[o.from].name.clone(), self.airlines[who].name.clone());
                     self.relate(who, o.from, -4.0);
+                    self.snub(o.from, who, o.deal);
                     self.post("deal", Some(who), format!("{t} turns down {f}'s {} offer.", o.deal.name()));
                 }
             }
@@ -1352,6 +1402,9 @@ impl Game {
                 "name": a.name, "code": a.code(), "color": a.color, "home": a.home, "value": self.value(i), "trend": a.worth[a.worth.len().saturating_sub(31)..], "rep": a.rep, "trust": a.trust,
                 "relation": a.relation[me], "stage": a.stage, "hubs": a.hubs.iter().map(|h| h.airport).collect::<Vec<_>>(), "routes": self.routes.iter().filter(|r| r.airline == i).count(), "planes": self.planes.iter().filter(|p| p.airline == i).count(), "war": self.at_war(me, i), "truce": self.truce(me, i),
                 "codeshare": self.has_pact(me, i, Deal::Codeshare), "non_compete": self.has_pact(me, i, Deal::NonCompete),
+                "deals": if i == me { vec![] } else { self.pacts.iter().filter(|p| (p.a, p.b) == (me, i) || (p.a, p.b) == (i, me)).map(|p| json!({
+                    "deal": p.deal, "ends_in": p.ends.saturating_sub(day), "renew": self.renewable(p), "pay": if p.a == me { -p.pay } else { p.pay }, "you_stay": p.promise(me), "they_stay": p.promise(i),
+                })).collect::<Vec<_>>() },
                 "shared": if i == me { 0 } else { self.shared_pairs(me, i).len() },
                 "pending": self.offers.iter().filter(|o| o.from == me && o.to == i).map(|o| o.deal).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
@@ -1364,7 +1417,7 @@ impl Game {
                 let planes: Vec<&Plane> = look.planes(r.id).iter().map(|&k| &self.planes[k]).collect();
                 let mut v = json!({
                     "id": r.id, "airline": r.airline, "a": r.a, "b": r.b, "fare": self.fare_now(&look, r), "set_fare": r.fare, "price": if r.cargo { freight_rate(distance(r.a, r.b)) } else { ref_fare(distance(r.a, r.b)) } * self.fare_now(&look, r),
-                    "cargo": r.cargo, "service": r.service, "linked": r.linked, "carried": r.carried, "medal": if r.cargo { 0 } else { mastery(r.carried) }, "trips": r.trips,
+                    "cargo": r.cargo, "service": r.service, "linked": r.linked, "shared": r.shared, "carried": r.carried, "medal": if r.cargo { 0 } else { mastery(r.carried) }, "trips": r.trips,
                     "load": r.load, "pax": r.pax, "km": distance(r.a, r.b), "opened": r.opened,
                     "planes": planes.iter().map(|p| json!({"id": p.id, "kind": p.kind, "ready_in": p.ready.saturating_sub(day), "cond": p.cond})).collect::<Vec<_>>(),
                 });
@@ -1373,7 +1426,7 @@ impl Game {
                 v
             }).collect::<Vec<_>>(),
             "wars": self.wars.iter().map(|w| json!([w.a, w.b, w.ends - day])).collect::<Vec<_>>(),
-            "offers": self.offers.iter().filter(|o| o.to == me).collect::<Vec<_>>(),
+            "offers": self.offers_view(me),
             "auctions": self.auctions.iter().map(|a| json!({"airport": a.airport, "bid": a.bid, "leader": a.leader, "ends_in": a.ends - day})).collect::<Vec<_>>(),
             "news": self.news.iter().rev().filter(|n| n.only.is_none_or(|w| w == me)).take(40).collect::<Vec<_>>(),
         })
