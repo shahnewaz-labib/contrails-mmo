@@ -81,7 +81,7 @@ Humans, scripted rivals and future agents all use the same commands (`Command` i
 
 Send the key with everything else as `Authorization: Bearer <key>`:
 
-    GET  /api/state
+    GET  /api/state            # add ?seen=<version> to get just your money back until something changes
     GET  /api/history                            # everyone's company value, day by day, in steps of $100K
     GET  /api/ideas                              # best investments within reach
     GET  /api/quote?a=DXB&b=DAC                  # also &cargo=1, &fare=1.25&service=premium

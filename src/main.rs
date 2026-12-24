@@ -40,6 +40,8 @@ struct Room {
     /// Address for other devices, if playing on the network.
     lan: Option<String>,
     dirty: bool,
+    /// Goes up whenever anyone does anything. Starts somewhere new each run.
+    changes: u64,
 }
 
 type Reply = Result<Value, (u16, String)>;
@@ -97,7 +99,7 @@ fn random_bytes() -> [u8; 16] {
 
 impl Room {
     fn new(game: Game, seats: Vec<Option<Seat>>, host: Option<usize>) -> Room {
-        let mut r = Room { game, seats, host, speed: 0, speed_by: None, before_card: 1, pairing: None, lan: None, dirty: false };
+        let mut r = Room { game, seats, host, speed: 0, speed_by: None, before_card: 1, pairing: None, lan: None, dirty: false, changes: clock_seed() };
         r.seats.resize(r.game.airlines.len(), None);
         for i in 0..r.seats.len() { r.game.set_ai(i, r.seats[i].is_none()); }
         r
@@ -157,6 +159,7 @@ impl Room {
         let boss = local || (seat.is_some() && seat == self.host);
         let which = v["airline"].as_u64().map(|i| i as usize).filter(|&i| i < self.seats.len());
         self.dirty = true;
+        self.changes = self.changes.wrapping_add(1);
         match path {
             "/api/join" => {
                 if let Some(code) = v["code"].as_str() { return self.pair(code); }
@@ -250,8 +253,18 @@ impl Room {
         })
     }
 
-    fn state(&self, me: usize, local: bool) -> Value {
+    /// Names what a player would see now. Between days only the money moves, so the name stays the same.
+    fn version(&self) -> String { format!("{}.{}", self.changes, self.game.day()) }
+
+    /// Everything a player can see, or just their money if they've already `seen` the rest.
+    fn state(&self, me: usize, local: bool, seen: Option<&str>) -> Value {
+        let version = self.version();
+        if seen == Some(&version) {
+            let a = &self.game.airlines[me];
+            return json!({"same": true, "cash": a.cash, "net": a.net});
+        }
         let mut v = self.game.view(me);
+        v["version"] = json!(version);
         v["speed"] = json!(self.speed);
         v["speed_by"] = json!(self.speed_by);
         v["day_secs"] = json!(DAY_SECS[self.speed.max(1) - 1]);
@@ -272,7 +285,7 @@ impl Room {
             else if !had_card && solo.is_some_and(|i| self.game.airlines[i].card.is_some()) { self.before_card = self.speed; Some(0) }
             else if self.game.wars.len() > wars && self.game.wars.last().is_some_and(|w| humans.contains(&w.b)) { Some(1) }
             else { None };
-        if let Some(s) = auto { self.speed = s; self.speed_by = None; }
+        if let Some(s) = auto { self.speed = s; self.speed_by = None; self.changes = self.changes.wrapping_add(1); }
     }
 }
 
@@ -306,6 +319,7 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
     let host = header("Host");
     let local = req.remote_addr().is_some_and(|a| a.ip().is_loopback())
         && matches!(host.rsplit_once(':').map_or(host.as_str(), |h| h.0), "localhost" | "127.0.0.1");
+    let kept = header("If-None-Match");
     // Requiring JSON makes browsers block other sites from posting here.
     let is_json = header("Content-Type").starts_with("application/json");
     let file = |body: &'static [u8], mime: &str| (200, body.to_vec(), mime.to_string());
@@ -328,7 +342,7 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
             let r = room.lock().unwrap();
             send(match (r.seat_of(&key), path) {
                 (None, _) => no(401, "Join the game first"),
-                (Some(me), "/api/state") => Ok(r.state(me, local)),
+                (Some(me), "/api/state") => Ok(r.state(me, local, arg("seen"))),
                 (Some(_), "/api/history") => Ok(json!({"day": r.game.day(), "worth": r.game.airlines.iter().map(|a| &a.worth).collect::<Vec<_>>()})),
                 (Some(me), "/api/ideas") => Ok(r.game.ideas(me)),
                 (Some(me), _) => match (arg("a").and_then(world::airport), arg("b").and_then(world::airport)) {
@@ -353,8 +367,17 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
         _ => send(no(404, "Not found")),
     };
     let head = Header::from_bytes("Content-Type", mime).unwrap();
-    let fresh = Header::from_bytes("Cache-Control", "no-store").unwrap();
-    let _ = req.respond(Response::from_data(body).with_status_code(code).with_header(head).with_header(fresh));
+    if path.starts_with("/api/") || code != 200 {
+        let fresh = Header::from_bytes("Cache-Control", "no-store").unwrap();
+        let _ = req.respond(Response::from_data(body).with_status_code(code).with_header(head).with_header(fresh));
+        return;
+    }
+    // Browsers keep the page's files and ask each time whether they've changed.
+    let mark = format!("\"{:016x}\"", body.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3)));
+    let (code, body) = if kept == mark { (304, vec![]) } else { (200, body) };
+    let check = Header::from_bytes("Cache-Control", "no-cache").unwrap();
+    let tag = Header::from_bytes("ETag", mark).unwrap();
+    let _ = req.respond(Response::from_data(body).with_status_code(code).with_header(head).with_header(check).with_header(tag));
 }
 
 /// Play whole games with every seat scripted, to check the balance.
@@ -403,6 +426,19 @@ mod tests {
         g
     }
     fn open(a: &str, b: &str) -> Command { Command::OpenRoute { a: a.into(), b: b.into(), kind: world::Kind::A320, borrow: false, fare: None, service: growth::Service::Comfort } }
+
+    #[test]
+    fn unchanged_state_is_not_sent_twice() {
+        let mut r = Room::new(Game::new(5, 0), vec![], None);
+        let v = r.version();
+        assert_eq!(r.state(0, false, Some(&v))["same"], true);
+        assert!(r.state(0, false, None)["routes"].is_array());
+        let _ = r.post("/api/speed", &json!({"speed": 1}), Some(0), true);
+        assert!(r.state(0, false, Some(&v))["routes"].is_array());
+        let v = r.version();
+        for _ in 0..STEPS_PER_DAY { r.game.step(); }
+        assert!(r.state(0, false, Some(&v))["routes"].is_array());
+    }
 
     #[test]
     fn same_seed_same_game() {

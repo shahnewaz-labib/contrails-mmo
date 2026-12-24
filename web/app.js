@@ -1,7 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const cv = $('map');
-let cx = cv.getContext('2d');
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const usd = v => { const s = v < 0 ? '−' : '', a = Math.abs(v); return s + (a >= 1e9 ? `$${(a / 1e9).toFixed(2)}B` : a >= 1e8 ? `$${Math.round(a / 1e6)}M` : a >= 1e6 ? `$${(a / 1e6).toFixed(1)}M` : a >= 1e4 ? `$${Math.round(a / 1e3)}K` : a >= 1e3 ? `$${(a / 1e3).toFixed(1)}K` : `$${Math.round(a)}`); };
 const gain = v => `<span class="${v < 0 ? 'bad' : 'good'}">${v < 0 ? '' : '+'}${usd(v)}</span>`;
@@ -10,7 +9,6 @@ const model = kind => WORLD.kinds.find(k => k.kind === kind);
 let WORLD = null, S = null, L = null, sel = null, quote = null, ideas = null, view = null, drag = null, hover = null;
 let past = null, askedPast = 0; // everyone's value, day by day, for the race chart
 let seenNews = null, pressing = false, intro = false, pairCode = null, lastSpeed = 1, visual = 0, lastFrame = 0;
-let floats = [];
 const legs = new Map();
 const store = { get key() { try { return localStorage.getItem('airline-key') || ''; } catch { return this.k || ''; } }, set key(v) { this.k = v; try { localStorage.setItem('airline-key', v); } catch { /* private mode: lasts until reload */ } } };
 
@@ -30,13 +28,13 @@ const cmd = (type, args = {}) => post('/api/cmd', { type, ...args });
 const code = i => WORLD.airports[i].code;
 async function get(path) { try { const r = await fetch(path, { headers: auth() }); return r.ok ? await r.json() : null; } catch { return null; } }
 async function getQuote(a, b, cargo, plan) { const q = await get(`/api/quote?a=${code(a)}&b=${code(b)}${cargo ? '&cargo=1' : ''}${plan ? `&fare=${plan.fare}&service=${plan.service}` : ''}`); return q && { ...q, a, b }; }
-let polling = null;
+let polling = null, asOf = null;
 async function poll(fresh) {
   if (polling) { await polling; if (!fresh) return; }
   await (polling = load().catch(() => { /* retried on the next poll */ }).finally(() => { polling = null; }));
 }
 async function load() {
-  const r = store.key ? await fetch('/api/state', { headers: auth() }) : { status: 401 };
+  const r = store.key ? await fetch(`/api/state${S ? `?seen=${S.version}` : ''}`, { headers: auth() }) : { status: 401 };
   if (r.status === 401) {
     if (S) { S = null; sel = null; legs.clear(); seenNews = null; readNews = null; trail = []; picking = peek = shop = null; document.body.classList.remove('open'); }
     L = await (await fetch('/api/lobby')).json();
@@ -44,6 +42,7 @@ async function load() {
     return modal();
   }
   const s = await r.json();
+  if (s.same) { S.self.cash = s.cash; S.self.net = s.net; return card(); } // same day, nobody did anything: only the money moved
   s.airports = WORLD.airports.map((a, i) => ({ ...a, ...s.airports[i] }));
   s.countries = WORLD.countries.map((name, i) => ({ name, ...s.countries[i] }));
   const first = !S, before = S;
@@ -66,11 +65,11 @@ function toast(text, err) {
 const TAU = Math.PI * 2;
 const merc = (lon, lat) => [lon * Math.PI / 180, -Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360))];
 const wrap = x => ((x + Math.PI) % TAU + TAU) % TAU - Math.PI;
-let lands = null, allLand = null, disputed = null, W = 0, H = 0, mode = 'plain';
+let lands = null, disputed = null, W = 0, H = 0, mode = 'plain';
 const MODES = { plain: 'Plain map', airlines: 'Who’s dominant', relations: 'Who likes you' };
 function resize() {
   const d = Math.min(2, devicePixelRatio || 1); W = innerWidth; H = innerHeight;
-  cv.width = W * d; cv.height = H * d; base.key = '';
+  sky.cv.width = W * d; sky.cv.height = H * d; land.v = null; dirty = true;
   if (!view) globe();
   look(view.k);
 }
@@ -92,7 +91,7 @@ function globeFrom(i) { const a = WORLD.airports[i], [x, y] = merc(a.lon, a.lat)
 const reachable = () => [...WORLD.kinds.filter(k => !!k.cargo === !!picking?.cargo && k.stage <= S.growth.stage).map(k => k.range), ...S.fleet.filter(p => p.route === null && !!model(p.kind).cargo === !!picking?.cargo).map(p => p.range), 0];
 const km = (i, j) => { const [p, q] = [WORLD.airports[i], WORLD.airports[j]], t = Math.PI / 180, h = Math.sin((q.lat - p.lat) * t / 2) ** 2 + Math.cos(p.lat * t) * Math.cos(q.lat * t) * Math.sin((q.lon - p.lon) * t / 2) ** 2; return 12742 * Math.asin(Math.sqrt(h)); };
 // Every place is drawn on whichever copy of the world is nearest the middle of the screen.
-const place = i => { const a = WORLD.airports[i], [x, y] = a.m || (a.m = merc(a.lon, a.lat)); return [wrap(x - view.x) * view.k + W / 2, (y - view.y) * view.k + H / 2]; };
+const place = i => { const [x, y] = at(i); return [wrap(x - view.x) * view.k + W / 2, (y - view.y) * view.k + H / 2]; };
 
 const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 const mix = (a, b, t) => { const p = rgb(a), q = rgb(b); return `rgb(${p.map((v, i) => Math.round(v + (q[i] - v) * t)).join()})`; };
@@ -105,22 +104,37 @@ function landColor(c) {
   return paper;
 }
 
-// The land is slow to draw, so it's kept as a picture and only redrawn once the map settles.
-const base = { cv: document.createElement('canvas'), key: '', v: null, still: 0 };
-function drawBase(now) {
-  const want = `${mode}|${S ? S.countries.map(c => mode === 'airlines' ? c.leader ?? '' : mode === 'relations' ? Math.round(c.opinion / 5) : '').join() : ''}`;
-  const moved = !base.v || base.v.k !== view.k || base.v.x !== view.x || base.v.y !== view.y;
-  if (moved && (base.lx !== view.x || base.ly !== view.y || base.lk !== view.k)) { base.still = now; base.lx = view.x; base.ly = view.y; base.lk = view.k; }
-  if (lands && (!base.v || !base.key || (moved && now - base.still > 90) || (base.key !== want && !moved))) { paintBase(); base.key = want; }
-  if (!base.v) return;
-  const f = view.k / base.v.k, w = W * PAD * f, h = H * PAD * f, dx = wrap(base.v.x - view.x) * view.k + W / 2 - w / 2, dy = (base.v.y - view.y) * view.k + H / 2 - h / 2;
-  cx.drawImage(base.cv, dx, dy, w, h);
-}
+// The map is a stack of canvases. The land, the route lines and the airports are pictures a bit larger than the
+// screen: panning only slides them, and they're redrawn when something on them changes. Whatever moves is on `sky`.
 const PAD = 1.4;
-function paintBase() {
-  const d = Math.min(2, devicePixelRatio || 1), w = W * PAD, h = H * PAD, g = base.cv.getContext('2d'), k = view.k;
-  base.cv.width = w * d; base.cv.height = h * d; base.v = { ...view };
-  g.setTransform(d, 0, 0, d, 0, 0);
+const layer = id => ({ cv: $(id), cx: $(id).getContext('2d'), v: null, pad: PAD });
+const land = { ...layer('land'), key: '', still: 0 }, lines = layer('lines'), spots = layer('spots'), sky = layer('sky');
+let cx = sky.cx, dirty = true, drawn = null; // `dirty`: the lines or airports changed. `drawn`: the view `sky` was last drawn for
+const ratio = () => Math.min(2, devicePixelRatio || 1);
+/** Put a layer where the map is now. False if it no longer covers the screen. */
+function slide(l) {
+  const f = view.k / l.v.k, w = W * l.pad * f, h = H * l.pad * f, d = ratio(), snap = v => Math.round(v * d) / d;
+  const x = snap(wrap(l.v.x - view.x) * view.k + W / 2 - w / 2), y = snap((l.v.y - view.y) * view.k + H / 2 - h / 2), css = `translate(${x}px,${y}px) scale(${f})`;
+  if (l.css !== css) l.cv.style.transform = l.css = css;
+  return x < 1 && y < 1 && x + w > W - 1 && y + h > H - 1;
+}
+/** Clear a layer and get ready to draw it for the current view. */
+function begin(l, pad = PAD) {
+  const d = ratio(), w = W * (l.pad = pad), h = H * pad, cw = Math.round(w * d), ch = Math.round(h * d);
+  if (l.cv.width !== cw || l.cv.height !== ch) { l.cv.width = cw; l.cv.height = ch; l.cv.style.width = `${w}px`; l.cv.style.height = `${h}px`; }
+  l.cx.setTransform(d, 0, 0, d, 0, 0); l.cx.clearRect(0, 0, w, h); l.v = { ...view };
+  return [l.cx, w, h];
+}
+function drawLand(now) {
+  if (!lands) return;
+  const want = `${mode}|${S && mode !== 'plain' ? S.countries.map(c => mode === 'airlines' ? c.leader ?? '' : Math.round(c.opinion / 5)).join() : ''}`;
+  if (land.lk !== view.k) { land.still = now; land.lk = view.k; }
+  const covers = land.v && slide(land);
+  // While you zoom the old picture is stretched; it's sharpened once you stop.
+  if (!land.v || land.key !== want || (land.v.k !== view.k && now - land.still > 90) || (!covers && now - (land.at || 0) > 250)) { paintLand(); land.key = want; land.at = now; slide(land); }
+}
+function paintLand() {
+  const [g, w, h] = begin(land), k = view.k, level = k < 420 ? 0 : k < 1500 ? 1 : 2;
   const sea = g.createLinearGradient(0, 0, 0, h); sea.addColorStop(0, '#66b5ee'); sea.addColorStop(0.55, '#4c9fdf'); sea.addColorStop(1, '#3a8ad2');
   g.fillStyle = sea; g.fillRect(0, 0, w, h);
   // Grid of meridians and parallels.
@@ -132,14 +146,13 @@ function paintBase() {
   for (const n of [-1, 0, 1]) {
     const left = view.x - w / 2 / k - n * TAU, right = view.x + w / 2 / k - n * TAU, top = view.y - h / 2 / k, bottom = view.y + h / 2 / k;
     if (left > Math.PI || right < -Math.PI) continue;
+    const near = lands.filter(c => !(c.b[0] > right || c.b[2] < left || c.b[1] > bottom || c.b[3] < top)), allLand = new Path2D(), coast = new Path2D();
+    for (const c of near) { allLand.addPath(c.path[level]); coast.addPath(c.path[level + 3]); }
     g.save(); g.translate(w / 2, h / 2); g.scale(k, k); g.translate(n * TAU - view.x, -view.y); g.lineJoin = 'round';
     // Shallow water around the coasts.
-    for (const [px, a] of [[16, '#ffffff1a'], [8, '#ffffff26']]) { g.strokeStyle = a; g.lineWidth = px / k; g.stroke(allLand); }
+    for (const [px, a] of [[16, '#ffffff1a'], [8, '#ffffff26']]) { g.strokeStyle = a; g.lineWidth = px / k; g.stroke(coast); }
     g.save(); g.translate(0, 3 / k); g.strokeStyle = g.fillStyle = '#cdbb93'; g.lineWidth = 1.5 / k; g.fill(allLand, 'evenodd'); g.stroke(allLand); g.restore();
-    for (const c of lands) {
-      if (c.b[0] > right || c.b[2] < left || c.b[1] > bottom || c.b[3] < top) continue;
-      g.fillStyle = landColor(c); g.fill(c.path, 'evenodd'); g.strokeStyle = '#dccfb0'; g.lineWidth = 1 / k; g.stroke(c.path);
-    }
+    for (const c of near) { g.fillStyle = landColor(c); g.fill(c.path[level], 'evenodd'); g.strokeStyle = '#dccfb0'; g.lineWidth = 1 / k; g.stroke(c.path[level]); }
     g.strokeStyle = '#6f6248'; g.lineWidth = 1.2 / k; g.setLineDash([4 / k, 4 / k]); g.stroke(disputed); g.setLineDash([]);
     g.restore();
     g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#8a7a5699';
@@ -154,102 +167,141 @@ function paintBase() {
   }
 }
 
-/** The route's line on screen; two of them if it crosses the edge of the map. */
-function curves(r) {
-  const p = place(r.a), q = place(r.b), world = TAU * view.k, real = q[0];
-  if (q[0] - p[0] > world / 2) q[0] -= world; else if (p[0] - q[0] > world / 2) q[0] += world;
+const at = i => { const a = WORLD.airports[i]; return a.m || (a.m = merc(a.lon, a.lat)); };
+/** A route's line on the map itself, with the box around it. It never changes, so it's worked out once. */
+const arcs = new Map();
+function arc(r) {
+  const key = (r.a * 1000 + r.b) * 100 + (r.airline ?? 0); let v = arcs.get(key); if (v) return v;
+  const p = at(r.a), q = [...at(r.b)];
+  if (q[0] - p[0] > Math.PI) q[0] -= TAU; else if (p[0] - q[0] > Math.PI) q[0] += TAU;
   // Bow each airline's line a little differently so shared routes stay readable.
   const dx = q[0] - p[0], dy = q[1] - p[1], bow = 0.09 + (r.airline ?? 0) * 0.022, s = dx > 0 ? 1 : -1;
-  const c = [p, [(p[0] + q[0]) / 2 + dy * bow * s, (p[1] + q[1]) / 2 - dx * bow * s], q], shift = real - q[0];
-  return Math.abs(shift) > 1 ? [c, c.map(([x, y]) => [x + shift, y])] : [c];
+  const c = [(p[0] + q[0]) / 2 + dy * bow * s, (p[1] + q[1]) / 2 - dx * bow * s];
+  v = { c: [p, c, q], box: [Math.min(p[0], c[0], q[0]), Math.min(p[1], c[1], q[1]), Math.max(p[0], c[0], q[0]), Math.max(p[1], c[1], q[1])] };
+  arcs.set(key, v); return v;
 }
+/** The route's line on screen, once for each copy of the world where you can see it. */
+function curves(r, w = W, h = H) {
+  const { c, box } = arc(r), k = view.k, ox = w / 2 - view.x * k, oy = h / 2 - view.y * k, out = [];
+  if (box[3] * k + oy < -20 || box[1] * k + oy > h + 20) return out;
+  for (const n of [-TAU, 0, TAU]) if ((box[2] + n) * k + ox > -20 && (box[0] + n) * k + ox < w + 20) out.push(c.map(([x, y]) => [(x + n) * k + ox, y * k + oy]));
+  return out;
+}
+const bend = (g, c) => { g.moveTo(c[0][0], c[0][1]); g.quadraticCurveTo(c[1][0], c[1][1], c[2][0], c[2][1]); };
 const along = ([p, c, q], t) => [0, 1].map(i => (1 - t) ** 2 * p[i] + 2 * t * (1 - t) * c[i] + t * t * q[i]);
 
-function plane(x, y, ang, kind, scale, color, outline) {
-  const size = scale * (0.45 + model(kind).span / 62);
-  cx.save(); cx.translate(x, y); cx.rotate(ang); cx.scale(size, size); cx.fillStyle = color;
-  cx.strokeStyle = '#fff'; cx.lineWidth = 2.4; cx.lineJoin = 'round';
-  cx.beginPath();
+function planeShape(g, kind) {
+  g.beginPath();
   if (['atr42', 'atr72', 'dh8d', 'at7f'].includes(kind)) { // straight wings and propellers
-    cx.rect(-7, -1, 14, 2); cx.rect(-0.5, -8, 2.2, 16); cx.rect(-7, -3, 1.6, 6); cx.rect(1.5, -3.8, 2, 1.4); cx.rect(1.5, 2.4, 2, 1.4);
-    if (outline) cx.stroke();
-    cx.fill(); cx.restore(); return;
+    g.rect(-7, -1, 14, 2); g.rect(-0.5, -8, 2.2, 16); g.rect(-7, -3, 1.6, 6); g.rect(1.5, -3.8, 2, 1.4); g.rect(1.5, 2.4, 2, 1.4); return;
   }
-  cx.moveTo(7, 0); cx.lineTo(2, -1.2); cx.lineTo(-2, -6); cx.lineTo(-3.4, -6); cx.lineTo(-1.4, -1.2); cx.lineTo(-5, -1); cx.lineTo(-6.6, -3); cx.lineTo(-7.4, -3); cx.lineTo(-6.6, 0);
-  cx.lineTo(-7.4, 3); cx.lineTo(-6.6, 3); cx.lineTo(-5, 1); cx.lineTo(-1.4, 1.2); cx.lineTo(-3.4, 6); cx.lineTo(-2, 6); cx.lineTo(2, 1.2);
-  cx.closePath(); if (outline) cx.stroke();
-  cx.fill(); cx.restore();
+  g.moveTo(7, 0); g.lineTo(2, -1.2); g.lineTo(-2, -6); g.lineTo(-3.4, -6); g.lineTo(-1.4, -1.2); g.lineTo(-5, -1); g.lineTo(-6.6, -3); g.lineTo(-7.4, -3); g.lineTo(-6.6, 0);
+  g.lineTo(-7.4, 3); g.lineTo(-6.6, 3); g.lineTo(-5, 1); g.lineTo(-1.4, 1.2); g.lineTo(-3.4, 6); g.lineTo(-2, 6); g.lineTo(2, 1.2); g.closePath();
+}
+// Each kind of plane is drawn once per colour and size, then stamped.
+const stamps = new Map();
+function stamp(kind, color, scale, outline) {
+  const s = Math.round(scale * 20) / 20, key = `${kind}${color}${s}${outline}`; let c = stamps.get(key); if (c) return c;
+  if (stamps.size > 400) stamps.clear();
+  const size = s * (0.45 + model(kind).span / 62) * ratio(), half = Math.ceil(10 * size) + 1, g = (c = document.createElement('canvas')).getContext('2d');
+  c.width = c.height = 2 * half; g.translate(half, half); g.scale(size, size); g.fillStyle = color; g.strokeStyle = '#fff'; g.lineWidth = 2.4; g.lineJoin = 'round';
+  planeShape(g, kind); if (outline) g.stroke(); g.fill();
+  stamps.set(key, c); return c;
+}
+function put(c, x, y, cos, sin, d) { cx.setTransform(cos, sin, -sin, cos, x * d, y * d); cx.drawImage(c, -c.width / 2, -c.height / 2); }
+
+const visible = () => { const focus = sel?.type === 'airline' ? sel.i : null; return S.routes.filter(r => r.airline === S.me || showRivals && !picking || r.airline === focus || sel?.type === 'route' && sel.id === r.id).sort((a, b) => (a.airline === S.me) - (b.airline === S.me)); };
+const chosen = r => sel?.type === 'route' && sel.id === r.id || peek === r.id || hover?.route === r.id;
+const losing = r => r.airline === S.me && r.profit < 0 && S.day > r.opened + 14;
+function drawRoute(g, r, w, h, fade = 1) {
+  const focus = sel?.type === 'airline' ? sel.i : null, mine = r.airline === S.me, up = chosen(r), dash = losing(r) || r.cargo ? [6, 7] : [];
+  const alpha = up ? 1 : focus !== null ? (r.airline === focus ? 0.95 : 0.08) : mine ? (picking ? 0.35 : 0.95) : 0.3;
+  for (const c of curves(r, w, h)) {
+    if (mine || up || r.airline === focus) { g.beginPath(); bend(g, c); g.strokeStyle = '#fff'; g.lineWidth = up ? 9 : 4.5; g.globalAlpha = alpha * (up ? 1 : 0.55); g.stroke(); }
+    g.beginPath(); bend(g, c); g.strokeStyle = S.airlines[r.airline].color; g.lineWidth = up ? 5 : mine ? 2.2 : 1.2; g.globalAlpha = alpha * fade; g.setLineDash(dash); g.stroke(); g.setLineDash([]);
+  }
+  g.globalAlpha = 1;
+}
+let order = [];
+function drawLines(pad) {
+  const [g, w, h] = begin(lines, pad); g.lineCap = 'round'; order = visible();
+  for (const r of order) if (!losing(r) && !chosen(r)) drawRoute(g, r, w, h);
 }
 
 function draw(now) {
   requestAnimationFrame(draw);
   const dt = Math.min(0.1, (now - lastFrame) / 1000); lastFrame = now;
   if (!view) return;
-  const d = Math.min(2, devicePixelRatio || 1);
-  cx.setTransform(d, 0, 0, d, 0, 0);
-  cx.fillStyle = '#4c9fdf'; cx.fillRect(0, 0, W, H);
   if (!S && !drag) view.x = wrap(view.x + dt * 0.02);
-  drawBase(now);
-  if (!S) return;
+  drawLand(now);
+  if (!S) { if (drawn) { for (const l of [lines, spots, sky]) { l.cx.setTransform(1, 0, 0, 1, 0, 0); l.cx.clearRect(0, 0, l.cv.width, l.cv.height); } drawn = null; dirty = true; } return; }
+  // Lines and labels stay sharp while you zoom, so then they're redrawn every frame, but no wider than the screen.
+  const zooming = now - land.still < 90, stale = dirty || !lines.v || lines.v.k !== view.k || lines.pad === 1 && !zooming;
+  if (stale || !slide(lines)) { const pad = zooming ? 1 : PAD; drawLines(pad); slide(lines); drawSpots(pad); dirty = false; }
+  slide(spots);
+  // With the game paused and nothing else going on there's nothing new to show.
+  const busy = S.speed || drag?.moved || sel?.type === 'plan' || (sel?.type === 'ideas' || picking) && ideas, moved = !drawn || drawn.x !== view.x || drawn.y !== view.y || drawn.k !== view.k || drawn.hover !== hover?.route + '/' + hover?.airport;
+  if (!busy && !stale && !moved && !drawn.busy) return;
+  drawn = { ...view, hover: hover?.route + '/' + hover?.airport, busy };
   visual += dt * [0, 1, 1.9, 3.2][S.speed];
-  const focus = sel?.type === 'airline' ? sel.i : null, small = Math.max(0.6, Math.min(1.15, view.k / 700));
-  const order = S.routes.filter(r => r.airline === S.me || showRivals && !picking || r.airline === focus || sel?.type === 'route' && sel.id === r.id).sort((a, b) => (a.airline === S.me) - (b.airline === S.me));
-  cx.lineCap = 'round';
+  drawSky(now);
+}
+
+/** Planes, and everything else that moves or follows the mouse. */
+function drawSky(now) {
+  const d = ratio(), color = S.airlines[S.me].color, small = Math.max(0.6, Math.min(1.15, view.k / 700)), focus = sel?.type === 'airline' ? sel.i : null;
+  const plain = () => cx.setTransform(d, 0, 0, d, 0, 0);
+  plain(); cx.clearRect(0, 0, W, H); cx.lineCap = 'round'; cx.globalAlpha = 1;
+  const beat = S.speed ? (now / 1400) % 1 : 0.3; // rings around auctions and festivals
+  for (const i of shown) {
+    const auction = S.auctions.some(q => q.airport === i); if (!auction && !S.airports[i].festive) continue;
+    const [x, y] = place(i); cx.strokeStyle = auction ? '#ffb11f' : '#d63fb8'; cx.globalAlpha = 1 - beat; cx.lineWidth = 3; cx.beginPath(); cx.arc(x, y, 10 * small + 22 * beat, 0, 7); cx.stroke();
+  }
+  const trails = Array.from({ length: 7 }, () => new Path2D()), stamped = [];
+  for (const up of [false, true]) for (const r of order) if (chosen(r) === up && (up || losing(r))) drawRoute(cx, r, W, H, losing(r) && S.speed ? 0.6 + 0.4 * Math.sin(now / 160) : 1);
+  // Planes are decoration: they show how busy a route is, not real positions.
   for (const r of order) {
-    const mine = r.airline === S.me, color = S.airlines[r.airline].color;
-    const picked = sel?.type === 'route' && sel.id === r.id || peek === r.id, hot = hover?.route === r.id;
-    const losing = mine && r.profit < 0 && S.day > r.opened + 14, shut = S.airports[r.a].closed || S.airports[r.b].closed;
-    for (const c of curves(r)) {
-      const line = (style, width, alpha, dash = []) => { cx.beginPath(); cx.moveTo(...c[0]); cx.quadraticCurveTo(...c[1], ...c[2]); cx.strokeStyle = style; cx.lineWidth = width; cx.globalAlpha = alpha; cx.setLineDash(dash); cx.stroke(); cx.setLineDash([]); };
-      const alpha = picked || hot ? 1 : focus !== null ? (r.airline === focus ? 0.95 : 0.08) : mine ? (picking ? 0.35 : 0.95) : 0.3;
-      if (mine || picked || hot || r.airline === focus) line('#fff', picked || hot ? 9 : 4.5, alpha * (picked || hot ? 1 : 0.55));
-      line(color, picked || hot ? 5 : mine ? 2.2 : 1.2, losing ? alpha * (0.6 + 0.4 * Math.sin(now / 160)) : alpha, losing || r.cargo ? [6, 7] : []);
-      // Planes are decoration: they show how busy a route is, not real positions.
-      if (shut || focus !== null && r.airline !== focus) continue;
-      for (const p of r.planes) {
-        if (p.ready_in) continue;
-        const trip = visual / (2.2 + r.km / 550) + (p.id * 0.618) % 1, leg = Math.floor(trip), f = trip - leg;
-        const back = leg % 2 === 1, t = back ? 1 - f : f, at = along(c, t), step = back ? -1 : 1, to = along(c, t + 0.01 * step);
-        const size = small * (mine ? 1.15 : 0.8), angle = Math.atan2(to[1] - at[1], to[0] - at[0]);
-        if (mine) {
-          cx.strokeStyle = '#fff'; cx.lineWidth = 3 * size;
-          for (let i = 1; i <= 7; i++) { const u = t - step * i * 0.014, v = u + step * 0.014; if (u < 0 || u > 1) break; cx.globalAlpha = 0.8 * (1 - i / 8); cx.beginPath(); cx.moveTo(...along(c, v)); cx.lineTo(...along(c, u)); cx.stroke(); }
-          cx.globalAlpha = 0.2; plane(at[0] + 3, at[1] + 6, angle, p.kind, size, '#1b2f3a');
-        }
-        cx.globalAlpha = mine ? 1 : 0.85;
-        plane(at[0], at[1], angle, p.kind, size, color, mine);
-        if (mine && legs.has(p.id) && legs.get(p.id) !== leg && S.speed && r.pax > 0) floats.push({ at: back ? r.a : r.b, t: now, v: each(r) });
-        if (mine) legs.set(p.id, leg);
+    if (!r.planes.length || S.airports[r.a].closed || S.airports[r.b].closed || focus !== null && r.airline !== focus) continue;
+    const mine = r.airline === S.me, cs = curves(r); if (!cs.length && !mine) continue;
+    const size = small * (mine ? 1.15 : 0.8), tint = S.airlines[r.airline].color;
+    for (const p of r.planes) {
+      if (p.ready_in) continue;
+      const trip = visual / (2.2 + r.km / 550) + (p.id * 0.618) % 1, leg = Math.floor(trip), f = trip - leg, back = leg % 2 === 1, t = back ? 1 - f : f, step = back ? -1 : 1;
+      if (mine) { if (legs.has(p.id) && legs.get(p.id) !== leg && S.speed && r.pax > 0) float(back ? r.a : r.b, each(r)); legs.set(p.id, leg); }
+      for (const [a, c, b] of cs) {
+        const u = 1 - t, x = u * u * a[0] + 2 * t * u * c[0] + t * t * b[0], y = u * u * a[1] + 2 * t * u * c[1] + t * t * b[1];
+        if (x < -90 || x > W + 90 || y < -90 || y > H + 90) continue;
+        const dx = step * (u * (c[0] - a[0]) + t * (b[0] - c[0])), dy = step * (u * (c[1] - a[1]) + t * (b[1] - c[1])), n = Math.hypot(dx, dy) || 1;
+        if (mine) { let q = [x, y]; for (let i = 0; i < 7; i++) { const v = t - step * (i + 1) * 0.014; if (v < 0 || v > 1) break; const o = along([a, c, b], v); trails[i].moveTo(q[0], q[1]); trails[i].lineTo(o[0], o[1]); q = o; } }
+        stamped.push([p.kind, tint, size, mine, x, y, dx / n, dy / n]);
       }
     }
   }
-  if ((sel?.type === 'ideas' || picking) && ideas) for (const r of ideas) if (r.route === null) for (const c of curves({ ...r, airline: 1 })) {
-    cx.globalAlpha = 0.9; cx.strokeStyle = S.airlines[S.me].color; cx.lineWidth = 2.5; cx.setLineDash([3, 8]); cx.lineDashOffset = -now / 40;
-    cx.beginPath(); cx.moveTo(...c[0]); cx.quadraticCurveTo(...c[1], ...c[2]); cx.stroke(); cx.setLineDash([]);
+  cx.strokeStyle = '#fff'; cx.lineWidth = 3.45 * small;
+  trails.forEach((path, i) => { cx.globalAlpha = 0.8 * (1 - (i + 1) / 8); cx.stroke(path); });
+  for (const [kind, tint, size, mine, x, y, cos, sin] of stamped) {
+    if (mine) { cx.globalAlpha = 0.2; put(stamp(kind, '#1b2f3a', size, false), x + 3, y + 6, cos, sin, d); }
+    cx.globalAlpha = mine ? 1 : 0.85; put(stamp(kind, tint, size, mine), x, y, cos, sin, d);
   }
-  if (sel?.type === 'plan') for (const c of curves({ a: sel.a, b: sel.b, airline: S.me })) {
-    cx.globalAlpha = 1; for (const [style, width] of [['#fff', 7], ['#17233f', 3.5]]) { cx.strokeStyle = style; cx.lineWidth = width; cx.setLineDash([14, 11]); cx.lineDashOffset = -now / 40; cx.beginPath(); cx.moveTo(...c[0]); cx.quadraticCurveTo(...c[1], ...c[2]); cx.stroke(); } cx.setLineDash([]);
-  }
-  cx.globalAlpha = 1;
-  drawAirports(now);
-  if (drag?.from !== undefined && drag.moved) {
-    const p = place(drag.from), color = dragQuote?.error ? '#c3203a' : S.airlines[S.me].color;
-    for (const [style, width] of [['#fff', 7], [color, 3.5]]) { cx.strokeStyle = style; cx.lineWidth = width; cx.setLineDash([10, 9]); cx.lineDashOffset = -now / 30; cx.beginPath(); cx.moveTo(...p); cx.lineTo(drag.x, drag.y); cx.stroke(); }
-    cx.setLineDash([]);
-  }
-  cx.font = '800 14px Figtree, system-ui'; cx.textAlign = 'center'; cx.lineJoin = 'round';
-  floats = floats.filter(f => now - f.t < 1100).slice(-14);
-  for (const f of floats) {
-    const age = (now - f.t) / 1100, p = place(f.at), text = `${f.v < 0 ? '' : '+'}${usd(f.v)}`;
-    cx.globalAlpha = 1 - age; cx.strokeStyle = '#fff'; cx.lineWidth = 4; cx.strokeText(text, p[0], p[1] - 18 - age * 26);
-    cx.fillStyle = f.v < 0 ? '#c3203a' : '#0c7a46'; cx.fillText(text, p[0], p[1] - 18 - age * 26);
-  }
-  cx.globalAlpha = 1;
+  plain(); cx.globalAlpha = 1;
+  const flow = (path, style, width, dash, speed) => { cx.beginPath(); path(); cx.strokeStyle = style; cx.lineWidth = width; cx.setLineDash(dash); cx.lineDashOffset = -now / speed; cx.stroke(); cx.setLineDash([]); };
+  if ((sel?.type === 'ideas' || picking) && ideas) for (const r of ideas) if (r.route === null) for (const c of curves({ ...r, airline: 1 })) flow(() => bend(cx, c), color, 2.5, [3, 8], 40);
+  if (sel?.type === 'plan') for (const c of curves({ a: sel.a, b: sel.b, airline: S.me })) for (const [style, width] of [['#fff', 7], ['#17233f', 3.5]]) flow(() => bend(cx, c), style, width, [14, 11], 40);
+  if (drag?.from !== undefined && drag.moved) for (const [style, width] of [['#fff', 7], [dragQuote?.error ? '#c3203a' : color, 3.5]]) flow(() => { cx.moveTo(...place(drag.from)); cx.lineTo(drag.x, drag.y); }, style, width, [10, 9], 30);
+  const ring = hover?.airport ?? drag?.from;
+  if (ring !== undefined) { const [x, y] = place(ring); cx.strokeStyle = '#17233f'; cx.lineWidth = 2.5; cx.beginPath(); cx.arc(x, y, 9 * Math.max(0.75, Math.min(1.1, view.k / 700)) + 6, 0, 7); cx.stroke(); }
+}
+
+/** A flight's earnings drift up from the airport it just reached. */
+function float(i, v) {
+  const [x, y] = place(i); if (x < 0 || x > W || y < 0 || y > H || $('floats').childElementCount > 13) return;
+  const e = document.createElement('i'); e.textContent = `${v < 0 ? '' : '+'}${usd(v)}`; if (v < 0) e.className = 'bad';
+  e.style.left = `${x}px`; e.style.top = `${y}px`; e.onanimationend = () => e.remove(); $('floats').append(e);
 }
 
 /** Which airports to draw: smaller ones appear as you zoom in. */
 let shown = [], inRange = new Set();
-function pickShown() {
+function pickShown(w, h) {
   const k = view.k, least = k < 330 ? 7 : k < 520 ? 5 : k < 800 ? 3 : k < 1250 ? 1.9 : 0, served = new Set(), mine = new Set(S.growth.hubs.map(h => h.airport));
   for (const r of S.routes) for (const i of [r.a, r.b]) if (r.airline === S.me) mine.add(i); else if (showRivals) served.add(i);
   if (sel?.type === 'airport') mine.add(sel.i);
@@ -259,38 +311,36 @@ function pickShown() {
   if (picking) { const far = Math.max(...reachable()), taken = new Set(mineRoutes().filter(r => r.cargo === picking.cargo && (r.a === picking.from || r.b === picking.from)).map(r => r.a + r.b - picking.from)); WORLD.airports.forEach((a, i) => { if (i !== picking.from && !taken.has(i) && km(i, picking.from) <= far) { inRange.add(i); mine.add(i); } }); }
   shown = WORLD.airports.map((a, i) => i).filter(i => {
     if (!mine.has(i) && WORLD.airports[i].size < least - (served.has(i) ? 2 : 0)) return false;
-    const [x, y] = place(i); return x > -60 && x < W + 60 && y > -40 && y < H + 40;
+    const y = (at(i)[1] - view.y) * k + h / 2; return y > -40 && y < h + 40;
   }).sort((x, y) => mine.has(y) - mine.has(x) || WORLD.airports[y].size - WORLD.airports[x].size);
 }
-function drawAirports(now) {
-  pickShown();
+function drawSpots(pad) {
+  const [cx, w0, h0] = begin(spots, pad); pickShown(w0, h0);
   const color = S.airlines[S.me].color, hubs = new Set(S.growth.hubs.map(h => h.airport)), mine = new Set(mineRoutes().flatMap(r => [r.a, r.b])), small = Math.max(0.75, Math.min(1.1, view.k / 700));
   const radius = i => (hubs.has(i) ? 9 : 6) * small, circle = (x, y, r) => { cx.beginPath(); cx.arc(x, y, r, 0, 7); };
   cx.textBaseline = 'middle'; cx.textAlign = 'left';
   // Labels keep clear of dots and of each other.
-  const taken = shown.map(i => { const [x, y] = place(i), q = radius(i) + 1; return [x - q, y - q, 2 * q, 2 * q]; });
-  for (const i of [...shown].reverse()) {
-    const a = S.airports[i], [x, y] = place(i), rad = radius(i), own = hubs.has(i) || mine.has(i), auction = S.auctions.some(q => q.airport === i);
-    if (auction || a.festive) { cx.strokeStyle = auction ? '#ffb11f' : '#d63fb8'; cx.globalAlpha = 1 - (now / 1400) % 1; cx.lineWidth = 3; circle(x, y, rad + 4 + 22 * ((now / 1400) % 1)); cx.stroke(); cx.globalAlpha = 1; }
+  const dots = shown.flatMap(i => [-TAU, 0, TAU].map(n => [i, (at(i)[0] + n - view.x) * view.k + w0 / 2, (at(i)[1] - view.y) * view.k + h0 / 2])).filter(([, x]) => x > -60 && x < w0 + 60);
+  const taken = dots.map(([i, x, y]) => { const q = radius(i) + 1; return [x - q, y - q, 2 * q, 2 * q]; });
+  for (const [i, x, y] of [...dots].reverse()) {
+    const a = S.airports[i], rad = radius(i), own = hubs.has(i) || mine.has(i);
     if (hubs.has(i)) { cx.fillStyle = color; cx.globalAlpha = 0.2; circle(x, y, rad * 2.3); cx.fill(); cx.globalAlpha = 1; }
     if (inRange.has(i)) { cx.strokeStyle = '#12a05f'; cx.lineWidth = 3; circle(x, y, rad + 6); cx.stroke(); }
     cx.globalAlpha = picking && !inRange.has(i) && !hubs.has(i) ? 0.45 : 1;
     circle(x, y, rad); cx.fillStyle = a.closed ? '#8b97a8' : own ? color : '#fff'; cx.fill(); cx.strokeStyle = own || a.closed ? '#fff' : '#33435f'; cx.lineWidth = own ? 2.5 : 2; cx.stroke();
     if (hubs.has(i)) { cx.fillStyle = '#fff'; circle(x, y, rad * 0.35); cx.fill(); }
-    if (hover?.airport === i || drag?.from === i) { cx.strokeStyle = '#17233f'; cx.lineWidth = 2.5; circle(x, y, rad + 6); cx.stroke(); }
     cx.globalAlpha = 1;
   }
   const best = picking && ideas ? new Set(ideas.filter(i => i.route === null && i.hub === picking.from && i.cargo === picking.cargo).slice(0, 3).map(i => i.a + i.b - i.hub)) : new Set();
   // Hubs and best picks get their labels first.
-  for (const i of [...shown].sort((x, y) => hubs.has(y) - hubs.has(x) || best.has(y) - best.has(x))) {
-    const a = S.airports[i], [x, y] = place(i), rad = radius(i), hub = hubs.has(i), pick = best.has(i);
+  for (const [i, x, y] of [...dots].sort(([p], [q]) => hubs.has(q) - hubs.has(p) || best.has(q) - best.has(p))) {
+    const a = S.airports[i], rad = radius(i), hub = hubs.has(i), pick = best.has(i);
     cx.font = `800 ${hub ? 13 : 12}px Figtree, system-ui`;
     const text = hub ? `${a.code} · ${a.city}` : a.code + (a.closed ? ` closed ${a.closed}d` : ''), tag = pick ? '★ BEST PICK' : '', w1 = cx.measureText(text).width, w = w1 + 18 + (tag ? cx.measureText(tag).width + 20 : 0), h = hub ? 25 : 22;
     for (const [lx, ly] of [[x - w / 2, y + rad + 5], [x - w / 2, y - rad - 5 - h], [x + rad + 6, y - h / 2], [x - rad - 6 - w, y - h / 2]]) {
-      if (lx < 4 && x > 4 || lx + w > W - 4 && x < W - 4) continue; // would run off the screen
       if (taken.some(t => lx < t[0] + t[2] && lx + w > t[0] && ly < t[1] + t[3] && ly + h > t[1])) continue;
       taken.push([lx, ly, w, h]);
-      cx.shadowColor = '#17233c40'; cx.shadowBlur = 5; cx.shadowOffsetY = 1; cx.fillStyle = hub ? color : '#fff'; cx.beginPath(); cx.roundRect(lx, ly, w, h, h / 2); cx.fill(); cx.shadowColor = 'transparent'; cx.shadowBlur = 0; cx.shadowOffsetY = 0;
+      for (const [o, style] of [[2, '#17233c0c'], [1, '#17233c1c'], [0, hub ? color : '#fff']]) { cx.fillStyle = style; cx.beginPath(); cx.roundRect(lx - o, ly - o + (o && 1), w + 2 * o, h + 2 * o, h / 2 + o); cx.fill(); } // two faint rims are far cheaper than a blurred shadow
       cx.fillStyle = hub ? '#fff' : '#17233c'; cx.fillText(text, lx + 9, ly + h / 2 + 0.5);
       if (tag) { cx.fillStyle = '#d9f4e4'; cx.beginPath(); cx.roundRect(lx + w1 + 13, ly + 3, w - w1 - 17, h - 6, h / 2); cx.fill(); cx.fillStyle = '#0b6a3d'; cx.fillText(tag, lx + w1 + 20, ly + h / 2 + 0.5); }
       break;
@@ -306,6 +356,7 @@ function hitAirport(x, y) {
 function hitRoute(x, y) {
   let best = null, d = 9;
   for (const r of S.routes) if (r.airline === S.me || showRivals) for (const c of curves(r)) {
+    if (Math.min(c[0][0], c[1][0], c[2][0]) > x + 12 || Math.max(c[0][0], c[1][0], c[2][0]) < x - 12 || Math.min(c[0][1], c[1][1], c[2][1]) > y + 12 || Math.max(c[0][1], c[1][1], c[2][1]) < y - 12) continue;
     const bias = r.airline === S.me ? 2 : 0;
     for (let t = 0.02; t < 1; t += 0.015) { const p = along(c, t), q = Math.hypot(p[0] - x, p[1] - y) - bias; if (q < d) { d = q; best = r.id; } }
   }
@@ -398,7 +449,7 @@ async function tip(x, y) {
     const r = S.routes.find(q => q.id === hover.route);
     if (r) html = `<b style="color:${S.airlines[r.airline].color}">${esc(S.airlines[r.airline].name)}</b><br>${code(r.a)} – ${code(r.b)}<br>${Math.round(r.load * 100)}% full, $${Math.round(r.price)} fare`;
   }
-  t.hidden = !html; t.innerHTML = html;
+  t.hidden = !html; if (t.was !== html) t.innerHTML = t.was = html;
   t.style.left = Math.min(x + 16, W - 280) + 'px'; t.style.top = Math.min(y + 16, H - 100) + 'px';
 }
 
@@ -420,7 +471,7 @@ const racing = () => sel?.type === 'rivals' && !!sel.race;
 /** Slide the map if you couldn't see the route you just opened. */
 function reveal(id) {
   const r = S.routes.find(q => q.id === id); if (!r) return;
-  const right = W > 760 ? W - 500 : W, low = W > 760 ? H : H * 0.32, [x, y] = along(curves(r)[0], 0.5);
+  const right = W > 760 ? W - 500 : W, low = W > 760 ? H : H * 0.32, [mx, my] = along(arc(r).c, 0.5), x = wrap(mx - view.x) * view.k + W / 2, y = (my - view.y) * view.k + H / 2;
   if (x > 40 && x < right - 40 && y > 60 && y < low - 20) return;
   look(view.k, view.x + (x - right / 2) / view.k, view.y + (y - low / 2) / view.k);
 }
@@ -734,6 +785,7 @@ function shopHtml() {
 
 function render() {
   if (!S) return;
+  dirty = true;
   const page = sel ? PAGES[sel.type]?.() : null;
   if (sel && !page) { sel = null; trail = []; }
   $('panel').hidden = !page; document.body.classList.toggle('open', !!page); document.body.classList.toggle('picking', !!picking);
@@ -746,12 +798,15 @@ function render() {
 }
 
 let peek = null, picking = null, readNews = null, dismissed = '', showRivals = true;
+function card() {
+  const me = S.airlines[S.me], s = S.self, g = S.growth, done = g.goals.length ? g.goals.reduce((n, q) => n + Math.min(1, q.have / q.need), 0) / g.goals.length : 1;
+  paint('card', `${logo(me)}<h2>${esc(me.name)}</h2><small>${g.stage_name} airline</small><span class="cash ${s.cash < 0 ? 'bad' : ''}">${usd(s.cash)} <small style="display:inline">${gain(s.net)}/day</small></span><span class="stars">${stars(me.rep)}</span>${prog(done, 'var(--blue)')}`);
+}
 function update() {
   if (!S) return;
   const me = S.airlines[S.me], s = S.self, g = S.growth;
   document.documentElement.style.setProperty('--me', me.color);
-  const done = g.goals.length ? g.goals.reduce((n, q) => n + Math.min(1, q.have / q.need), 0) / g.goals.length : 1;
-  paint('card', `${logo(me)}<h2>${esc(me.name)}</h2><small>${g.stage_name} airline</small><span class="cash ${s.cash < 0 ? 'bad' : ''}">${usd(s.cash)} <small style="display:inline">${gain(s.net)}/day</small></span><span class="stars">${stars(me.rep)}</span>${prog(done, 'var(--blue)')}`);
+  card();
   const n = g.next, key = n.title;
   $('next').hidden = dismissed === key || !!picking;
   paint('next', `<div><small class="tag">Next move</small><b>${esc(n.title)}</b><small>${esc(n.sub)}</small></div>${btn(n.act, esc(n.label), n.args, 'orange')}<button class="x" data-act="dismiss" data-args="${esc(JSON.stringify({ key }))}" aria-label="Dismiss">×</button>`);
@@ -868,18 +923,19 @@ addEventListener('resize', resize);
   resize(); requestAnimationFrame(draw);
   WORLD = await (await fetch('/api/world')).json();
   for (const k of WORLD.kinds) k.cargo = k.class === 'freighter';
-  await poll(); setInterval(poll, 250); setInterval(refresh, 1500);
+  await poll(); setInterval(poll, 250); setInterval(() => { if (S && S.version !== asOf) { asOf = S.version; refresh(); } }, 1500);
   const [shapes, lines] = await Promise.all(['/countries.json', '/borders.json'].map(async f => (await fetch(f)).json()));
-  allLand = new Path2D();
+  // Three levels of detail. Points snap to a grid about half a pixel wide, so neighbours still share a border.
+  // The last three are rougher still, for the glow along each level's coasts.
+  const GRID = [0.0012, 0.00033, 0, 0.01, 0.0035, 0.001];
   const ready = shapes.map(s => {
-    const path = new Path2D(), b = [9, 9, -9, -9]; let big = b, most = 0;
+    const path = GRID.map(() => new Path2D()), b = [9, 9, -9, -9]; let big = b, most = 0;
     for (const poly of s.p) {
       const box = [9, 9, -9, -9];
-      for (const ring of poly) { ring.forEach((p, i) => { const [x, y] = merc(...p); path[i ? 'lineTo' : 'moveTo'](x, y); box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y); }); path.closePath(); }
+      for (const ring of poly) { const pts = ring.map(p => merc(...p)); GRID.forEach((grid, l) => { let ox, oy, n = 0; for (let [x, y] of pts) { if (grid) { x = Math.round(x / grid) * grid; y = Math.round(y / grid) * grid; if (x === ox && y === oy) continue; } path[l][n++ ? 'lineTo' : 'moveTo'](x, y); ox = x; oy = y; } path[l].closePath(); }); for (const [x, y] of pts) { box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y); } }
       const area = (box[2] - box[0]) * (box[3] - box[1]); if (area > most) { most = area; big = box; }
       for (const i of [0, 1]) { b[i] = Math.min(b[i], box[i]); b[i + 2] = Math.max(b[i + 2], box[i + 2]); }
     }
-    allLand.addPath(path);
     return { c: s.c, name: s.n.toUpperCase(), at: merc(s.x, s.y), path, b, big };
   });
   disputed = new Path2D(); for (const l of lines) l.forEach((p, i) => disputed[i ? 'lineTo' : 'moveTo'](...merc(...p)));
