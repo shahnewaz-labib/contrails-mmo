@@ -488,8 +488,11 @@ async function refresh() {
   }
 }
 const painted = {};
+let missed = false;
+function released() { pressing = false; if (missed) { missed = false; if (S) update(); } }
 function paint(id, html) {
-  if (painted[id] === html || (pressing && html)) return; // never swap a button out mid-click
+  if (painted[id] === html) return;
+  if (pressing && html) { missed = true; return; } // never swap a button out mid-click: catch up when it ends
   painted[id] = html;
   const at = [...$(id).querySelectorAll('[data-scroll]')].map(e => [e.dataset.scroll, e.scrollTop]), had = document.activeElement?.closest?.('#' + id) && document.activeElement.dataset.act + document.activeElement.dataset.args;
   $(id).innerHTML = html;
@@ -858,8 +861,8 @@ function modal() {
 
 // ---- input ------------------------------------------------------------------
 addEventListener('pointerdown', e => { pressing = e.target !== cv; }, true);
-addEventListener('pointerup', () => setTimeout(() => { pressing = false; }, 0), true);
-addEventListener('pointercancel', () => { pressing = false; }, true);
+addEventListener('pointerup', () => setTimeout(released, 0), true);
+addEventListener('pointercancel', released, true);
 document.addEventListener('input', e => { if (e.target.id === 'fare') $('fareval').textContent = Math.round(e.target.value * e.target.dataset.base); });
 document.addEventListener('change', e => { if (e.target.id === 'fare') { cmd('set_fare', { route: +e.target.dataset.route, fare: +e.target.value }); e.target.blur(); } });
 /** Go to your route on a pair, or plan one. */
