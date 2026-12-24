@@ -293,6 +293,9 @@ pub struct Game {
     #[serde(default)]
     pub handovers: Vec<Handover>,
     pub finished: bool,
+    /// Clippings for the next issue of the paper, and every issue so far.
+    #[serde(default)] pub desk: Vec<News>,
+    #[serde(default)] pub papers: Vec<crate::paper::Issue>,
 }
 
 type Res<T = ()> = Result<T, String>;
@@ -363,7 +366,7 @@ impl Game {
             planes: vec![], routes: vec![], pacts: vec![], wars: vec![], truces: vec![], offers: vec![], snubs: vec![],
             auctions: vec![], held: vec![], slots: AIRPORTS.iter().map(|a| a.slots).collect(),
             closed: vec![0; AIRPORTS.len()], festive: vec![0; AIRPORTS.len()], fuel: 1.0,
-            news: vec![], log: vec![], handovers: vec![], finished: false,
+            news: vec![], log: vec![], handovers: vec![], finished: false, desk: vec![], papers: vec![],
         };
         // Rivals get a fresh personality every game.
         for i in 0..g.airlines.len() {
@@ -455,6 +458,7 @@ impl Game {
     pub fn post(&mut self, kind: &str, who: Option<usize>, text: String) {
         let (id, day) = (self.id(), self.day());
         self.news.push(News { id, day, kind: kind.into(), who, text, only: None });
+        self.clip();
         if self.news.len() > 160 { self.news.remove(0); }
     }
     /// News for one airline's eyes only.
@@ -462,6 +466,8 @@ impl Game {
         if self.airlines[who].ai { return; }
         self.post(kind, Some(who), text);
         self.news.last_mut().unwrap().only = Some(who);
+        let id = self.next_id;
+        self.desk.retain(|n| n.id != id);
     }
 
     pub fn set_ai(&mut self, airline: usize, ai: bool) {
@@ -809,6 +815,7 @@ impl Game {
             let t = format!("Three years are up. {} rules the skies at {}.", self.airlines[best].name, money(self.value(best)));
             self.post("world", Some(best), t);
         }
+        self.press();
     }
 
     fn wear_and_incidents(&mut self) {
@@ -1428,6 +1435,7 @@ impl Game {
             "wars": self.wars.iter().map(|w| json!([w.a, w.b, w.ends - day])).collect::<Vec<_>>(),
             "offers": self.offers_view(me),
             "auctions": self.auctions.iter().map(|a| json!({"airport": a.airport, "bid": a.bid, "leader": a.leader, "ends_in": a.ends - day})).collect::<Vec<_>>(),
+            "paper": self.papers.last().map(|p| json!({"no": p.no, "day": p.day, "head": p.stories.first().map(|s| &s.head)})),
             "news": self.news.iter().rev().filter(|n| n.only.is_none_or(|w| w == me)).take(40).collect::<Vec<_>>(),
         })
     }

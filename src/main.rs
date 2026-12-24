@@ -1,6 +1,7 @@
 mod ai;
 mod deals;
 mod growth;
+mod paper;
 mod places;
 mod sim;
 mod world;
@@ -348,12 +349,20 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
         (Method::Get, "/countries.json") => file(include_bytes!("../web/countries.json"), "application/json"),
         (Method::Get, "/api/world") => send(Ok(Room::world())),
         (Method::Get, "/api/lobby") => send(Ok(room.lock().unwrap().lobby(local))),
-        (Method::Get, "/api/state" | "/api/quote" | "/api/ideas" | "/api/history" | "/api/deal") => {
+        (Method::Get, "/api/state" | "/api/quote" | "/api/ideas" | "/api/history" | "/api/deal" | "/api/paper") => {
             let r = room.lock().unwrap();
             send(match (r.seat_of(&key), path) {
                 (None, _) => no(401, "Join the game first"),
                 (Some(me), "/api/state") => Ok(r.state(me, local, arg("seen"))),
                 (Some(_), "/api/history") => Ok(json!({"day": r.game.day(), "worth": r.game.airlines.iter().map(|a| &a.worth).collect::<Vec<_>>()})),
+                (Some(_), "/api/paper") => {
+                    let papers = &r.game.papers;
+                    let want = arg("no").and_then(|n| n.parse::<usize>().ok());
+                    match papers.iter().rev().find(|p| want.is_none_or(|n| p.no == n)) {
+                        Some(p) => { let mut v = json!(p); v["first"] = json!(papers[0].no); v["last"] = json!(papers[papers.len() - 1].no); Ok(v) }
+                        None => no(404, "No such issue"),
+                    }
+                }
                 (Some(me), "/api/deal") => match (arg("with").and_then(|w| w.parse::<usize>().ok()), arg("deal").and_then(|d| serde_json::from_value(json!(d)).ok())) {
                     (Some(with), Some(deal)) if with != me && with < r.game.airlines.len() => Ok(r.game.deal_view(me, with, deal)),
                     _ => no(400, "Say who with and which deal"),
@@ -396,6 +405,7 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
 
 /// Play whole games with every seat scripted, to check the balance.
 fn headless(games: u64) {
+    let read = std::env::args().any(|a| a == "--papers");
     for seed in 1..=games {
         let mut g = Game::new(seed, 0);
         g.airlines[0].ai = true;
@@ -405,6 +415,11 @@ fn headless(games: u64) {
             g.step();
             for n in g.news.iter().filter(|n| n.id > last) { *seen.entry(n.kind.clone()).or_default() += 1; }
             last = g.news.last().map_or(last, |n| n.id);
+            if let Some(p) = g.papers.last().filter(|p| read && p.day == g.day() && g.steps % STEPS_PER_DAY as u64 == 0) {
+                println!("\n=== {seed}/{} day {} | {}", p.no, p.day, p.advert);
+                for s in &p.stories { println!("  [{}] {} -- {}", s.icon, s.head, s.text); }
+                println!("  quote {:?} | {:?}\n  letters {:?}", p.quote, p.numbers, p.letters);
+            }
             if g.steps % (365 * STEPS_PER_DAY as u64) == 0 {
                 println!("seed {seed} year {}", g.day() / 365);
                 for i in 0..g.airlines.len() {
@@ -480,6 +495,23 @@ mod tests {
     }
 
     /// Nobody scripted, so only the test acts.
+    #[test]
+    fn a_paper_comes_out_every_month() {
+        let g = played(3, 95);
+        assert_eq!(g.papers.iter().map(|p| p.day).collect::<Vec<_>>(), [30, 60, 90]);
+        for p in &g.papers {
+            assert!((2..=4).contains(&p.stories.len()) && p.letters.len() == g.airlines.len() && p.table[0].rank == 1);
+            assert!(p.stories.iter().all(|s| !s.head.contains("a rival") && !s.text.is_empty()), "{:?}", p.stories.iter().map(|s| &s.head).collect::<Vec<_>>());
+        }
+        // Only news from after the last issue waits for the next, and nothing private does.
+        assert!(g.desk.iter().all(|n| n.day >= 90 && n.only.is_none()));
+        // A game saved before there was a paper prints from its recent news.
+        let mut old = played(3, 115);
+        (old.papers, old.desk) = (vec![], vec![]);
+        for _ in 0..5 * STEPS_PER_DAY { old.step(); }
+        assert_eq!((old.papers.len(), old.papers[0].no), (1, 4));
+    }
+
     fn quiet() -> Game { let mut g = grown(); for a in &mut g.airlines { a.ai = false; } g }
     fn offer(from: usize, to: usize, deal: Deal, pay: f64, stay: (deals::Stay, deals::Stay)) -> sim::Offer { sim::Offer { id: 1, from, to, deal, expires: 99, pay, stay, counter: false } }
 

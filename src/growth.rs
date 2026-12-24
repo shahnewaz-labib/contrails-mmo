@@ -13,7 +13,7 @@ const HUB_COST: [f64; 4] = [40e6, 90e6, 180e6, 300e6];
 /// (name, extra income on routes touching the hub, price)
 pub const HUB_LEVELS: [(&str, f64, f64); 3] = [("Hub", 0.0, 0.0), ("International hub", 0.04, 30e6), ("World-class hub", 0.10, 120e6)];
 pub const MASTERY: [(&str, f64); 4] = [("Bronze", 5e3), ("Silver", 25e3), ("Gold", 100e3), ("Platinum", 250e3)];
-const MONTH: u32 = 30;
+pub const MONTH: u32 = 30;
 
 pub struct Topic { pub branch: &'static str, pub name: &'static str, pub text: &'static str, pub cost: f64, pub days: u32 }
 const fn topic(branch: &'static str, name: &'static str, text: &'static str, cost: f64, days: u32) -> Topic { Topic { branch, name, text, cost, days } }

@@ -853,7 +853,7 @@ PAGES.research_page = () => ({ icon: 'flask', tint: 'orange', title: 'Research c
 
 function newsHtml() {
   const color = { war: 'red', betrayal: 'red', incident: 'red', deal: 'green', hub: 'green', route: 'teal', star: 'gold', trophy: 'gold', career: 'orange', auction: 'gold', world: 'gold' }, ago = d => d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`;
-  return label('Latest') + list(S.news.map(n => li(tint(NEWS_ICON[n.kind] || 'star', color[n.kind] || 'blue'), esc(n.text), ago(S.day - n.day))).join(''));
+  return (S.paper ? label('The Contrail') + list(li(tint('mail', 'gold'), esc(S.paper.head || 'Latest issue'), `Issue ${S.paper.no}, ${ago(S.day - S.paper.day)}`, '', 'read_paper')) : '') + label('Latest') + list(S.news.map(n => li(tint(NEWS_ICON[n.kind] || 'star', color[n.kind] || 'blue'), esc(n.text), ago(S.day - n.day))).join(''));
 }
 function upgrades(ps) {
   const cost = what => ps.reduce((n, p) => n + (p.costs[what] || 0), 0), left = what => ps.filter(p => p.costs[what] !== null).length, many = ps.length > 1, ids = ps.map(p => p.id), p = ps[0];
@@ -944,6 +944,30 @@ function dealCard() {
   paint('deal', `<button class="x" data-act="shut_deal" aria-label="Close">×</button><div class="top">${logo(l, 50)}<div><h2>${title}</h2><span class="dim">${left || 'They’ll answer within a week'}</span></div></div>${pitch(o) ? `<q>${pitch(o)}</q>` : ''}${body}${pay}<div class="acts">${acts}</div>`);
 }
 
+// ---- the paper ----------------------------------------------------------------
+// A new issue lands with the offers. `paper` is the one being read, `readPaper` the last one opened or skipped.
+let paper = null, readPaper = null;
+async function openPaper(no) { const p = await get(`/api/paper${no ? `?no=${no}` : ''}`); if (!p || !S) return; paper = p; readPaper = Math.max(readPaper, p.no); painted.paper = null; update(); $('paper').querySelector('.sheet').scrollTop = 0; $('paper').focus({ preventScroll: true }); }
+function closePaper() { paper = null; update(); }
+function paperHtml(p) {
+  const who = i => i === null ? null : S.airlines[i], [lead, ...rest] = p.stories;
+  const picture = s => { const a = who(s.who); return a && s.kind ? `<div class="pic" style="--c:${a.color}">${sideview(s.kind, a.color, 330)}</div>` : `<div class="pic plain">${icon(s.icon)}</div>`; };
+  const byline = s => who(s.who) ? `<button class="by" ${data('from_paper', { i: s.who })}>${tail(who(s.who), 20)}${esc(who(s.who).name)}</button>` : '';
+  const move = t => t.was === t.rank ? '<i>–</i>' : t.was > t.rank ? `<i class="good">▲${t.was - t.rank}</i>` : `<i class="bad">▼${t.rank - t.was}</i>`;
+  return `<div class="sheet" role="dialog" aria-modal="true" aria-label="The Contrail, issue ${p.no}"><button class="x" data-act="shut_paper" aria-label="Close">×</button>
+    <div class="ears"><span>Issue ${p.no}</span><span>Printed monthly, thrown from a moving aircraft</span><span>Two bags of peanuts</span></div>
+    <h1>The Contrail</h1>
+    <div class="ears line"><span>Year ${Math.min(3, Math.floor((p.day - 1) / 365) + 1)}, day ${(p.day - 1) % 365 + 1}</span><span>${p.numbers[1][1].startsWith('-') ? 'Outlook: cheap fuel' : 'Outlook: dear fuel'}</span></div>
+    ${lead ? `<article class="lead"><h2>${esc(lead.head)}</h2><div>${picture(lead)}<div><p>${esc(lead.text)}</p>${byline(lead)}</div></div></article>` : ''}
+    <div class="cols">${rest.map(s => `<article><h3>${esc(s.head)}</h3><p>${esc(s.text)}</p>${byline(s)}</article>`).join('')}</div>
+    <div class="cols low">
+      <section><h4>The league</h4><table>${p.table.map(t => `<tr class="${t.who === S.me ? 'me' : ''}"><td>${t.rank}</td><td>${esc(who(t.who).name)}</td><td>${usd(t.value)}</td><td>${move(t)}</td></tr>`).join('')}</table></section>
+      <section><h4>This month in numbers</h4><table>${p.numbers.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join('')}</table>${p.quote ? `<blockquote>“${esc(p.quote[1])}”<small>${esc(who(p.quote[0]).name)}</small></blockquote>` : ''}</section>
+      <section><h4>Letters</h4><p class="letter">${esc(p.letters[S.me])}</p><small>A passenger, about ${esc(S.airlines[S.me].name)}</small><div class="ad">${esc(p.advert)}</div></section>
+    </div>
+    <div class="turn">${btn('read_paper', '‹ Older', { no: p.no - 1 }, '', p.no <= p.first)}${btn('read_paper', 'Newer ›', { no: p.no + 1 }, '', p.no >= p.last)}</div></div>`;
+}
+
 let peek = null, picking = null, readNews = null, dismissed = '', showRivals = true;
 function card() {
   const me = S.airlines[S.me], s = S.self, g = S.growth, done = g.goals.length ? g.goals.reduce((n, q) => n + Math.min(1, q.have / q.need), 0) / g.goals.length : 1;
@@ -966,12 +990,15 @@ function update(auto) {
   paint('allroutes', `${icon('route')}${showRivals ? 'All routes' : 'Your routes'}`); paint('mode', `${icon('map')}${MODES[mode]}`);
   const parked = S.fleet.filter(p => p.route === null).length, root = sel && (ROOTS.includes(sel.type) ? sel.type : { route: 'routes', plan: 'routes', ideas: 'routes', plane: 'fleet', model: 'fleet', airline: 'rivals', career: 'company' }[(sel.type)]);
   paint('dock', [['routes', 'route', 'Routes'], ['fleet', 'plane', 'Fleet', parked], ['company', 'trophy', 'Airline'], ['rivals', 'person', 'Rivals', S.offers.filter(o => !ignored.has(o.id)).length], ['more', 'dots', 'More', g.contracts.filter(c => !c.active).length]].map(([t, i, name, b]) => `<button class="${root === t ? 'on' : ''}" ${data(t)}>${icon(i)}${name}${b ? `<span class="badge">${b}</span>` : ''}</button>`).join(''));
-  paint('inbox', S.offers.filter(o => !ignored.has(o.id)).map(o => { const f = S.airlines[o.with], v = o.gain + o.pay; return `<div class="mail">${logo(f)}<p><b>${esc(f.name)}</b> ${o.counter ? 'want money for' : o.renew ? 'want to renew' : 'offers'} a ${DEALS[o.deal]}.<br><span class="dim">${v >= 500 ? `Worth about ${usd(v)} a day to you` : `${o.expires - S.day} days to answer`}</span></p><div class="acts">${btn('see_deal', 'See the deal', { id: o.id }, 'blue')}${btn('ignore', 'Ignore', { id: o.id })}</div></div>`; }).join(''));
+  readPaper ??= S.paper ? S.paper.no - 1 : 0;
+  const fresh = S.paper && S.paper.no > readPaper && !paper;
+  $('paper').hidden = !paper; if (paper) paint('paper', paperHtml(paper));
+  paint('inbox', (fresh ? `<div class="mail press"><div class="roll">${icon('mail')}</div><p><b>The Contrail, issue ${S.paper.no}</b><br><span>${esc(S.paper.head || '')}</span></p><div class="acts">${btn('read_paper', 'Read it', { no: S.paper.no }, 'blue')}${btn('skip_paper', 'Skip')}</div></div>` : '') + S.offers.filter(o => !ignored.has(o.id)).map(o => { const f = S.airlines[o.with], v = o.gain + o.pay; return `<div class="mail">${logo(f)}<p><b>${esc(f.name)}</b> ${o.counter ? 'want money for' : o.renew ? 'want to renew' : 'offers'} a ${DEALS[o.deal]}.<br><span class="dim">${v >= 500 ? `Worth about ${usd(v)} a day to you` : `${o.expires - S.day} days to answer`}</span></p><div class="acts">${btn('see_deal', 'See the deal', { id: o.id }, 'blue')}${btn('ignore', 'Ignore', { id: o.id })}</div></div>`; }).join(''));
   const newest = S.news[0]?.id || 0;
   if (seenNews !== null) for (const n of S.news.filter(n => n.id > seenNews).reverse())
     if (n.kind === 'war' || n.kind === 'betrayal' ? n.text.includes(me.name) : ['incident', 'politics', 'card', 'career', 'research', 'trophy', 'cargo', 'star'].includes(n.kind) ? n.who === S.me : n.kind === 'world') toast(n.text);
   seenNews = newest;
-  if (S.finished || s.card) shop = null;
+  if (S.finished || s.card) { shop = null; if (s.card) paper = null; }
   modal(); render(auto); if (asking) confirmBox();
 }
 
@@ -1096,6 +1123,7 @@ function showRoute(a, b, cargo = false, kind = null) {
 const page = type => a => select(sel?.type === type && ROOTS.includes(type) ? null : { type, ...a });
 const ACTIONS = {
   shut: () => select(null), back: goBack,
+  read_paper: a => openPaper(a.no), shut_paper: closePaper, skip_paper: () => { readPaper = S.paper.no; update(); }, from_paper: a => { closePaper(); if (a.i === S.me) page('company')({}); else select({ type: 'airline', i: a.i }); },
   routes: () => page('routes')({}), fleet: page('fleet'), company: () => page('company')({}), rivals: page('rivals'), more: page('more'),
   airline: a => select({ type: 'airline', i: a.i }), airport: a => select({ type: 'airport', i: a.i }), route: a => select({ type: 'route', id: a.id }), plane: a => select({ type: 'plane', id: a.id }), model: a => select({ type: 'model', kind: a.kind }),
   ideas: page('ideas'), career: page('career'), challenges: page('challenges'), contracts: page('contracts'), hubs: page('hubs'), research_page: page('research_page'), news: page('news'), settings: page('settings'),
@@ -1151,6 +1179,7 @@ addEventListener('keydown', e => {
   }
   if (e.target.matches?.('.money input') && (e.key === 'Enter' || e.key === 'Escape')) { if (e.key === 'Escape') e.target.value = e.target.defaultValue; return e.target.blur(); }
   if (!S || /INPUT|SELECT/.test(e.target.tagName)) return;
+  if (paper) { if (e.key === 'Escape') return closePaper(); if (e.key === 'ArrowLeft' && paper.no > paper.first) return openPaper(paper.no - 1); if (e.key === 'ArrowRight' && paper.no < paper.last) return openPaper(paper.no + 1); }
   if (e.key === 'Escape' && shop) return ACTIONS.shut_shop();
   if (!$('modal').hidden && $('modal').className !== 'soft') return;
   if (e.code === 'Space' && e.target.tagName !== 'BUTTON') { e.preventDefault(); if (S.speed) lastSpeed = S.speed; post('/api/speed', { speed: S.speed ? 0 : lastSpeed }); }
