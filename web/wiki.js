@@ -25,10 +25,10 @@ const GROUPS = [
       <p>You begin with ${usd(R.cash)}, two ATR 72 turboprops, one hub and no debt. The most valuable airline after ${Math.round(R.days / 365)} years wins. This is a good way to spend the first of them.</p>
       <h2>Day one</h2>
       <ol>
-        <li><b>Pause.</b> Press <kbd>Space</kbd>. Nothing is lost by thinking while the clock is stopped.</li>
+        <li><b>Pause.</b> Press <kbd>Space</kbd>.</li>
         <li><b>Open two short routes from your hub.</b> Your turboprops reach ${num(W.kinds[1].range)} km. Choose <b>Routes</b>, then a city. The game shows what each aircraft should earn there before you pay.</li>
         <li><b>Use the planes you own.</b> A parked plane still costs ${pct(R.idle)} of its upkeep, so get both flying before you buy a third.</li>
-        <li><b>Press play</b> and give each route a week or two. Results take a few days to settle.</li>
+        <li><b>Press play</b> and give each route a week or two.</li>
       </ol>
       <h2>The first months</h2>
       <ol>
@@ -44,7 +44,7 @@ const GROUPS = [
         <li>Sign a {{deals|codeshare}} with someone whose routes meet yours.</li>
         <li>Save for a {{hubs|second hub}}. It opens at the ${W.stages[W.stage_hubs.indexOf(2)]} stage and costs ${usd(R.hub_costs[0])}.</li>
       </ul>
-      ${tip('Lost money on a route? Open it. A blue banner tells you why, and {{losing}} explains each reason.')}`],
+      ${tip('Losing money on a route? Open it. A blue banner tells you why and what to try.')}`],
     ['screen', 'Finding your way around', 'map', 'What’s on screen, and the keys that save time', () => `
       <p>The map is the game. Everything else opens on top of it.</p>
       ${table(['Part of the screen', 'What it’s for'], [
@@ -58,10 +58,10 @@ const GROUPS = [
       <h2>Keys</h2>
       ${table(['Key', 'Does'], [['<kbd>Space</kbd>', 'Pause and carry on'], ['<kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>', 'Normal, fast, fastest'], ['<kbd>Esc</kbd>', 'Close what’s open'], ['<kbd>←</kbd> <kbd>→</kbd>', 'Turn to another issue while reading the newspaper']])}
       <h2>The Contrail</h2>
-      <p>The newspaper comes out every month and turns what happened into a front page. Rivals’ wars, bankruptcies and bargains are all in there, so it’s the quickest way to see who is in trouble.</p>
+      <p>The newspaper comes out every month and turns what happened into a front page.</p>
       <h2>Playing with others</h2>
       <p>Anyone on the same Wi-Fi can open the address shown in Settings and take over an airline. The first player is the host and can start a new game. To switch to another device, use <b>Settings → Move to another device</b>.</p>
-      <p>When you play alone, a {{cards|dilemma card}} stops the clock. With company, the clock keeps going and you have 10 days to answer.</p>`],
+      <p>When you play alone, a {{events|dilemma card}} stops the clock. With company, the clock keeps going and you have 10 days to answer.</p>`],
     ['winning', 'How to win', 'trophy', 'What your airline is worth, and what adds to it', () => `
       <p>The game lasts ${num(R.days)} days, about an hour at normal speed. Whoever runs the most valuable airline on the last day wins.</p>
       ${formula(`Value = cash − debt + what your planes would sell for + ${R.worth_days} days of route profit`)}
@@ -71,14 +71,13 @@ const GROUPS = [
         <li><b>Losing routes count as zero, not less.</b> They still drain your cash every day.</li>
         <li><b>Planes hold part of their price.</b> A new plane is worth about ${pct(R.planes[13][0] / W.kinds[13].price)} of what you paid, and a worn one far less. See {{care}}.</li>
         <li><b>Debt comes straight off.</b> Borrowing never raises your value by itself. What you buy with it can.</li>
-      </ul>
-      ${tip(`A plane bought near the end has to earn back what it loses in resale. At ${R.worth_days} days of profit per route, most good routes still pay until the final weeks.`)}`],
+      </ul>`],
   ]],
   ['Money', [
     ['routes', 'Routes and passengers', 'route', 'Where passengers come from and how they choose an airline', () => `
       <p>Every route starts at one of your {{hubs}}. Planes fly it on their own, back and forth, for as long as you keep it open.</p>
       <h2>How many people want to fly</h2>
-      <p>Each pair of cities has a daily pool of travellers. Big cities have more, very short trips have fewer, and demand thins out slowly beyond 1,500 km. Workers’ traffic between South Asia and the Gulf is much heavier than the map suggests. The pool grows ${pct(R.growth)} a year.</p>
+      <p>Each pair of cities has a daily pool of travellers. Big cities have more, very short trips have fewer, and demand thins out slowly beyond 1,500 km. The pool grows ${pct(R.growth)} a year.</p>
       <p>Look up any city in {{airports}} to see its busiest routes, or try a pair in the {{calculator|route calculator}}.</p>
       <h2>Who they fly with</h2>
       <p>All airlines on a pair share its pool, and some people always stay home. Your share grows with:</p>
@@ -87,14 +86,13 @@ const GROUPS = [
         <li><b>your {{rating}}</b></li>
         <li><b>how often you fly</b>. Four times the flights draws twice the people, so each extra plane adds less than the one before</li>
         <li><b>{{fares|cabin service}}</b></li>
-        <li><b>your network</b>. Each other route you have at either end adds 4%, up to six routes</li>
-        <li><b>{{deals|codeshare partners}}</b>. Each of their routes at either end adds 8%, up to four</li>
+        <li><b>your network</b>. Other routes you have at either end help</li>
+        <li><b>{{deals|codeshare partners}}</b>, if they fly to either end</li>
       </ul>
-      <p>People turned away from a full plane try the other airlines once.</p>
       <h2>Mastery</h2>
       <p>Routes get better with age. Each medal adds 2% to what the route brings in, for good.</p>
       ${table(['Medal', '#Passengers carried', '#Extra income'], W.mastery.map((m, i) => [m.name, num(m.need), `+${(i + 1) * 2}%`]))}
-      ${tip('Closing a route throws its medals away. If you only need the plane elsewhere for a while, move a spare one instead.')}`],
+      ${tip('Closing a route throws its medals away.')}`],
     ['fares', 'Fares and service', 'coin', 'Pricing a ticket, and what each cabin costs', () => `
       <p>Every distance has a standard fare. You set yours as a share of it, from half to 160%.</p>
       ${table(['Distance', '#Standard fare', '#Freight, per tonne'], R.tickets.map(([km, f, t]) => [`${num(km)} km`, usd(f), usd(t)]))}
@@ -109,7 +107,7 @@ const GROUPS = [
       </ul>
       <h2>Cabin service</h2>
       ${table(['Service', '#Cost per seat flown', '#Pull', '#Effect on rating'], R.services.map(s => [cap(s.name), usd(s.cost), `${s.draw.toFixed(2)}×`, s.rating > 0 ? `+${s.rating}` : s.rating || 'none']))}
-      <p>You pay for every seat that flies, sold or not. Premium suits long routes, where the ticket is worth many times the service. On short hops it can eat the whole profit.</p>`],
+      <p>You pay for every seat that flies, sold or not.</p>`],
     ['rating', 'Reputation and stars', 'star', 'Why people prefer you, and how to earn it', () => `
       <p>Your reputation runs from 0 to 100, shown as up to five stars. It draws passengers on every route, wins over {{politics|governments}}, brings in {{connections|connecting travellers}}, and two {{career|career stages}} ask for it.</p>
       <h2>What it’s made of</h2>
@@ -120,9 +118,9 @@ const GROUPS = [
         <li><b>Cabins.</b> A premium cabin is +${R.cabins[2].rating}, a packed one is ${R.cabins[1].rating}.</li>
         <li><b>Trust.</b> Airlines that break {{deals}} lose trust, and their reputation follows.</li>
       </ul>
-      <p>It closes about 1% of the gap each day, so a change takes a few months to show.</p>
+      <p>A change takes a few months to show.</p>
       <h2>What moves it at once</h2>
-      ${table(['Event', '#Reputation'], [['A plane is written off', '−25'], ['Bankruptcy protection', '−20'], ['An emergency landing', '−9'], ['The bank seizes planes', '−8'], ['All three monthly {{challenges}}', '+3'], ['A new career stage', '+2'], ['{{cards|Dilemma cards}}', '−14 to +8']])}`],
+      ${table(['Event', '#Reputation'], [['A plane is written off', '−25'], ['Bankruptcy protection', '−20'], ['An emergency landing', '−9'], ['The bank seizes planes', '−8'], ['All three monthly {{challenges}}', '+3'], ['A new career stage', '+2'], ['{{events|Dilemma cards}}', 'It varies']])}`],
     ['costs', 'Costs and head office', 'trend', 'Where the money goes, and why size gets expensive', () => `
       <p>A route’s profit is its ticket income minus five things.</p>
       ${table(['Cost', 'How it works'], [
@@ -135,8 +133,7 @@ const GROUPS = [
       <h2>Head office</h2>
       <p>This is the cost that catches people out. It grows faster than your network does, so each new route has to be better than the last.</p>
       ${table(['#Full jet routes', '#Head office a day', '#Cost of adding one more'], R.office.map(([n, a, b]) => [n, usd(a), `${usd(b)} a day`]))}
-      <p>Small planes on short hops count for a fraction of a route. Several planes on one route still count as one, so a second plane on a busy route is often cheaper than a new city.</p>
-      ${tip('When your network is big, closing your weakest routes can raise your profit, because the head office bill shrinks too. The estimates in the game already include this cost.')}`],
+      <p>Small planes on short hops count for a fraction of a route. Several planes on one route still count as one, so a second plane on a busy route is often cheaper than a new city.</p>`],
     ['loans', 'Loans and bankruptcy', 'capitol', 'What the bank lends, what it wants back, and when it comes for your planes', () => `
       <p>The bank lends ${usd(R.bank.base)} to anyone, plus ${pct(R.bank.share)} of what your planes would sell for today. More planes means more credit, and worn planes mean less.</p>
       <h2>Interest</h2>
@@ -157,22 +154,7 @@ const GROUPS = [
         <li>you lose 20 reputation and 15 trust</li>
         <li>nobody lends to you for ${R.bank.frozen} days</li>
       </ul>
-      <p>You keep flying with $5M. It’s a heavy blow, but airlines do come back from it.</p>
-      ${tip('Keep some credit unused. A fuel shock or a fare war is easy to sit out with room to borrow, and dangerous without it.')}`],
-    ['losing', 'Why is my route losing money?', 'alert', 'The usual reasons and what to try', () => `
-      <p>Open the route. The blue banner lists its own reasons, worst first. This is what they mean.</p>
-      ${table(['Reason', 'What to try'], [
-        ['<b>Too many empty seats.</b> Few people want this trip, or rivals take them.', 'A smaller plane, one plane fewer, or a lower fare.'],
-        ['<b>The fare is too low.</b>', 'Go back to the standard fare. If the plane is nearly full, go higher.'],
-        ['<b>A rival is cheaper.</b>', 'Match them, offer better service, or make a {{deals|non-compete}} before they arrive next time.'],
-        ['<b>A fare war or a squeeze.</b>', 'Wait it out, or settle. See {{wars}} and {{squeeze}}.'],
-        ['<b>Service costs more than it brings in.</b>', 'Basic service on short or full routes.'],
-        ['<b>Fuel is expensive.</b>', 'Prices drift back to normal. Fuel upgrades help for good.'],
-        ['<b>Head office.</b> The route makes money, but less than it costs to manage.', 'Close it and use the plane somewhere better. See {{costs}}.'],
-      ])}
-      <h2>When a loss is fine</h2>
-      <p>A route that brings people to your hub may lose money itself and earn it back on your other flights. The banner says so when that’s the case. See {{connections}}.</p>
-      ${tip('Short regional hops with a turboprop are hard to make pay once your airline is large. They’re best early, or as feeders to a hub.')}`],
+      <p>You keep flying with $5M.</p>`],
   ]],
   ['Growing', [
     ['career', 'Career stages', 'flag', 'Six stages, what each asks and what it unlocks', () => `
@@ -187,13 +169,7 @@ const GROUPS = [
       ${table(['Hub', 'Allowed from', '#Price'], R.hub_costs.map((c, i) => [cap(['second', 'third', 'fourth', 'fifth'][i]), W.stages[W.stage_hubs.findIndex(n => n >= i + 2)], usd(c)]))}
       <h2>Improving one</h2>
       ${table(['Level', '#Extra income on its routes', '#Price'], W.hub_levels.map(l => [l.name, l.bonus ? `+${pct(l.bonus)}` : 'none', l.cost ? usd(l.cost) : 'included']))}
-      <p>A route between two upgraded hubs gets both bonuses.</p>
-      <h2>Choosing a place</h2>
-      <ul>
-        <li><b>A full airport</b> is worth more as a hub than anywhere else, because you stop needing slots there and free the ones you had.</li>
-        <li><b>Somewhere between big cities</b> brings {{connections|connecting travellers}}.</li>
-        <li><b>A different part of the world</b> opens cities your first hub can’t reach.</li>
-      </ul>`],
+      <p>A route between two upgraded hubs gets both bonuses.</p>`],
     ['connections', 'Connecting travellers', 'link', 'How a hub fills the empty seats', () => `
       <p>If you fly A to your hub and your hub to B, some people will buy A to B and change planes. They take seats that would have flown empty, so what they pay is almost all profit.</p>
       <h2>It happens when</h2>
@@ -204,12 +180,10 @@ const GROUPS = [
         <li>you don’t already fly A to B direct</li>
       </ul>
       <p>They pay 10% less than the standard fare for the whole trip, whatever your own fares are. The money is split between the two flights by distance. A better {{rating}} brings more of them, and the Network architect {{research}} adds half as many again.</p>
-      <p>With a {{deals|codeshare}}, people also change between your planes and your partner’s.</p>
-      ${tip('Every new city at a hub connects with all the others there. That’s why the tenth route from one hub is often better than the first from a new one.')}`],
+      <p>With a {{deals|codeshare}}, people also change between your planes and your partner’s.</p>`],
     ['research', 'Research', 'flask', 'Twelve upgrades in four branches', () => `
       <p>Your lab works on one thing at a time. Each branch goes in order, and everything you finish lasts for the rest of the game.</p>
-      ${[0, 3, 6, 9].map(b => `<h2>${W.topics[b].branch}</h2>` + table(['Research', 'What it does', '#Price', '#Days'], W.topics.slice(b, b + 3).map(t => [`<b>${t.name}</b>`, t.text, usd(t.cost), t.days]))).join('')}
-      ${tip('Faster turnarounds and Route discovery are cheap and useful from the first weeks. The last step of each branch is dear, and the earlier you get it the longer it pays.')}`],
+      ${[0, 3, 6, 9].map(b => `<h2>${W.topics[b].branch}</h2>` + table(['Research', 'What it does', '#Price', '#Days'], W.topics.slice(b, b + 3).map(t => [`<b>${t.name}</b>`, t.text, usd(t.cost), t.days]))).join('')}`],
     ['care', 'Looking after your fleet', 'wrench', 'Maintenance, wear, accidents and upgrades', () => `
       <p>Planes wear with time. How far depends on the maintenance level you choose for the whole airline.</p>
       ${table(['Maintenance', '#Cost', '#Condition settles at', '#Yearly chance of an incident, per plane'], R.upkeeps.map(u => [cap(u.name), pct(u.cost), `${u.cond}%`, pct(u.risk)]))}
@@ -226,12 +200,11 @@ const GROUPS = [
         ['Packed cabin', `${pct(R.cabins[1].seats - 1)} more seats, fares ${pct(1 - R.cabins[1].fare)} lower, slightly worse rating`, '3%'],
         ['Premium cabin', `${pct(1 - R.cabins[2].seats)} fewer seats, fares ${pct(R.cabins[2].fare - 1)} higher, better rating`, '3%'],
       ])}
-      <p>A premium cabin suits thin routes you can’t fill. A packed one suits routes that turn people away.</p>
       <h2>Buying and selling</h2>
       <p>New planes arrive after ${R.delivery} days. You can sell any parked plane, for between 35% and 75% of its price depending on condition. Moving a plane between your own routes takes a day.</p>`],
     ['freight', 'Freight and contracts', 'box', 'Flying cargo, and jobs that pay a bonus', () => `
       <p>Freighters fly their own routes. You can run a passenger route and a freight route between the same two airports, but each needs slots of its own.</p>
-      <p>Freight cares about distance less than people do. Long routes between big cities have the most of it, and very short ones have little. There’s no service level to choose and no mastery to earn, but {{hubs|hub}} bonuses count.</p>
+      <p>Freight cares about distance less than people do. Long routes between big cities have the most of it, and very short ones have little.</p>
       <h2>Freighters</h2>
       ${table(['Aircraft', '#Carries', '#Range', '#Price', 'Stage'], W.kinds.filter(k => k.class === 'freighter').map(k => [`<a href="#/aircraft/${k.kind}">${k.name}</a>`, load(k), `${num(k.range)} km`, usd(k.price), W.stages[k.stage]]))}
       <h2>Contracts</h2>
@@ -240,7 +213,6 @@ const GROUPS = [
         <li>An offer stays open for 20 days.</li>
         <li>You can run two at once, or three with Smart logistics.</li>
         <li>Missing one costs nothing but the bonus.</li>
-        <li>Some need more than you carry today, so check before you count on the money.</li>
       </ul>`],
     ['challenges', 'Monthly challenges', 'trophy', 'Three goals a month, the same for everyone', () => `
       <p>Every 30 days, all airlines get the same three challenges out of these six. Each pays $500K plus two days of your profit. Finish all three for Gold Wings and 3 reputation.</p>
@@ -262,17 +234,10 @@ const GROUPS = [
       <h3>4. Squeeze someone</h3>
       <p>If they won’t sell, you can make keeping it expensive. See {{squeeze}}.</p>
       <h3>5. Open a hub there</h3>
-      <p>If you already fly to an airport, a hub ends your need for slots. It’s the dearest way in and the only permanent one.</p>
-      <h2>What makes a rival sell</h2>
-      ${table(['They ask for less when', 'They ask for more when'], [
-        ['the slot isn’t used, or its route earns little', 'the route earns well. They want months of its profit'],
-        ['they like you', 'they can’t stand you'],
-        ['they’re short of cash, or deep in debt', 'they’re a bold airline'],
-        ['your fare war has been wearing them down', 'it’s a big airport'],
-      ])}
-      <p>Other players set their own price.</p>
+      <p>If you already fly to an airport, a hub ends your need for slots.</p>
+      <p>What a rival asks depends on what the slot earns them, how they feel about you and how badly they need cash. The page tells you which. Other players set their own price.</p>
       <h2>Selling yours</h2>
-      <p>Offers for your slots arrive in the mail. Each one tells you which route you’d close and what it earns. Say yes, say no, or ask for more. Your planes stay yours, parked and ready for another route.</p>
+      <p>Offers for your slots arrive in the mail. Say yes, say no, or ask for more. Your planes stay yours, parked and ready for another route.</p>
       <p>You can’t be made to sell. A refusal stands for ${R.slot.sulk} days, and an offer you don’t answer within ${R.slot.answer} days counts as a no.</p>
       ${tip(`A slot you bought or won has to be used within ${R.slot.hold} days, or you lose it.`, true)}`],
     ['squeeze', 'Squeezing a rival', 'flame', 'Making a slot too expensive to keep, and what to do when it’s yours', () => `
@@ -294,13 +259,7 @@ const GROUPS = [
       <h2>What it costs you besides money</h2>
       <p>They’ll remember it. If you had {{deals}} with them, starting a war tears them up, and that costs you ${R.deal.betrayal} trust with everyone.</p>
       <h2>If you’re the one being squeezed</h2>
-      <ol>
-        <li><b>Work out what it costs.</b> Compare what you lose a day, for the days that are left, with what the slot earns you.</li>
-        <li><b>Check their purse.</b> They’re paying too. An airline deep in debt may not last ${R.war.days} days.</li>
-        <li><b>Sell instead of surrendering.</b> If you’re going to lose the slot anyway, name a price first. You can do that from their page while the war is on.</li>
-        <li><b>Or hold out.</b> At ${R.war.days} days they get nothing.</li>
-      </ol>
-      ${tip('Pick someone who loses a lot more than you do, with little cash and a lot of debt. Bold airlines hold out longest.')}`],
+      <p>You can hold out, hand the slot over, or name a price for it on their page. Remember they’re paying too.</p>`],
     ['wars', 'Fare wars', 'flame', 'Fighting over the routes you share', () => `
       <p>You can declare a fare war on anyone you share a route with. Every route you both fly drops to ${pct(R.war.fare)} of the standard fare at most, on both sides, until someone gives in.</p>
       <ul>
@@ -309,8 +268,6 @@ const GROUPS = [
         <li>Either way there’s a <b>${R.war.truce}-day truce</b>.</li>
         <li>Starting one cancels any deals between you, which costs trust.</li>
       </ul>
-      <h2>Who wins</h2>
-      <p>Whoever can afford it longer. Fight when shared routes are a small part of your income and a big part of theirs, and when you have cash. Planes that were half empty fill up at the low fare, so the side with the emptier planes loses less.</p>
       <p>Want a slot rather than a route? Attach a demand. See {{squeeze}}.</p>`],
     ['deals', 'Codeshares and non-competes', 'link', 'Two kinds of deal, what they’re worth and what breaking one costs', () => `
       <p>Deals run for ${R.deal.term} days. Either side can add a daily payment, up to ${usd(R.deal.most)} a day.</p>
@@ -318,26 +275,16 @@ const GROUPS = [
       <p>You sell seats on each other’s flights. It draws more people to both of you where your routes meet, and lets travellers change from your planes to theirs. It’s worth most with an airline that starts where you stop. You can have ${word(R.deal.partners)} partners.</p>
       <h2>Non-compete</h2>
       <p>Each side promises to stay off up to three of the other’s routes, and not to open a hub at one of its airports. It protects your best routes from someone who could copy them.</p>
-      <h2>How rivals decide</h2>
-      <p>They work out what the deal earns them and sign if it’s worth it. They ask for money when it helps you more, and they turn down people they dislike or don’t trust. Under 35 trust, nobody signs anything with you.</p>
+      <p>Rivals sign what pays them, and turn down people they dislike or don’t trust. Under 35 trust, nobody signs anything with you.</p>
       <h2>Ending one</h2>
       <ul>
         <li><b>Let it run out.</b> Free. You get a reminder ${R.deal.renew} days before the end and can renew from then on.</li>
         <li><b>Break it.</b> You lose ${R.deal.betrayal} trust with everyone, and the other airline won’t forget. Trust comes back at about 1 point every 20 days.</li>
-      </ul>
-      ${tip('A non-compete only covers the routes named in it. Read what you’re promising: it may be the route you wanted next.')}`],
-    ['rivals', 'Reading your rivals', 'person', 'How the scripted airlines think', () => `
-      <p>There are ${word(R.seats)} airlines in every game. Any that aren’t flown by a person or an AI agent are run by the game, and each one gets a new personality every time.</p>
-      ${table(['Trait', 'What it does', 'How to spot it'], [
-        ['Boldness', 'Bold airlines borrow more, undercut, start fare wars and squeeze people for slots. They also ask more for their own.', 'Basic service, a lot of debt, wars in the news'],
-        ['Loyalty', 'Loyal airlines keep their deals. Disloyal ones break them when something better comes along.', 'Premium service, high trust, long partnerships'],
-        ['Thrift', 'Decides how well they maintain their planes.', 'Incidents and a falling star rating'],
-      ])}
-      <h2>How they feel about you</h2>
-      <p>Every airline keeps an opinion of you. Signing and renewing deals warms it. Opening a route on top of one of theirs, refusing offers and starting wars cools it. It fades back to neutral over a few months.</p>
-      <p>It matters: friends sell slots cheaper, sign more easily and are less likely to come after you.</p>
-      <h2>Who’s in the game</h2>
-      <p>You pick from ${W.carriers.length} airlines. The rest of the seats go to the first free names on this list: ${R.cast.map(c => carrier(c).name).join(', ')}. All ${W.carriers.length} start equal, so choose for the {{airlines|home airport}}.</p>`],
+      </ul>`],
+    ['rivals', 'Rivals', 'person', 'Who you’re up against, and what they think of you', () => `
+      <p>There are ${word(R.seats)} airlines in every game. The game runs any that aren’t flown by a person or an AI agent. Each gets a new personality every time: some are bold, some keep their word, some cut corners. Watch what they do to find out which.</p>
+      <p>Every airline has an opinion of you. Signing and renewing deals warms it. Opening a route on top of theirs, refusing offers and starting wars cools it. It fades back to neutral over time.</p>
+      <p>Friends sell slots cheaper and sign deals more easily.</p>`],
   ]],
   ['The world', [
     ['politics', 'Countries and politics', 'capitol', 'Opinion, monopoly heat and lobbying', () => `
@@ -348,26 +295,22 @@ const GROUPS = [
         <li><b>Below 0</b>, you can’t open a hub there.</li>
         <li><b>At ${R.politics.ban}</b>, you’re banned from new routes there. The ones you have stay.</li>
       </ul>
-      <p>Good service wins a country over slowly. Incidents and some {{cards|dilemma cards}} cost you.</p>
+      <p>Good service wins a country over slowly. Incidents and some {{events|dilemma cards}} cost you.</p>
       <h2>Monopoly heat</h2>
       <p>Governments don’t like one airline carrying everyone. Heat builds when you carry more than ${pct(R.politics.share)} of a country’s passengers, or ${pct(R.politics.home)} at home, once at least five routes touch that country. The further over, the faster.</p>
       <p>At 100, the government fines you a tenth of your cash, at least $3M, and closes one of your routes there. Under the limit, heat cools off by itself.</p>
       <h2>Lobbying</h2>
-      <p>For ${usd(R.politics.lobby[0])} you gain ${R.politics.lobby[1]} opinion and lose ${R.politics.lobby[2]} heat. You can do it every ${R.politics.lobby[3]} days in each country. Embassy row {{research}} makes it work better.</p>
-      ${tip('If heat is climbing somewhere and you can’t get under the limit, lobby every month. It’s far cheaper than the fine.')}`],
-    ['events', 'World events', 'globe', 'Fuel shocks, storms and festivals', () => `
-      <p>About once a month, something happens to the whole world or to one city that somebody flies to.</p>
+      <p>For ${usd(R.politics.lobby[0])} you gain ${R.politics.lobby[1]} opinion and lose ${R.politics.lobby[2]} heat. You can do it every ${R.politics.lobby[3]} days in each country. Embassy row {{research}} makes it work better.</p>`],
+    ['events', 'Events and dilemmas', 'globe', 'Fuel shocks, storms, festivals and hard choices', () => `
+      <p>About once a month, something happens to the world or to one city.</p>
       ${table(['Event', 'What it does'], [
-        ['Fuel shock', 'Fuel jumps 45%. It drifts back to normal over several months.'],
-        ['Cheap fuel', 'Fuel falls 28%, then climbs back the same way.'],
-        ['Storms', 'One airport shuts for a week. Its routes earn nothing, and the planes still cost part of their upkeep.'],
-        ['Festival season', 'Demand at one city is up 60% for 25 days. A good time to raise fares there.'],
+        ['Fuel shock', 'Fuel prices jump, then drift back to normal over several months'],
+        ['Cheap fuel', 'Fuel prices drop, then climb back the same way'],
+        ['Storms', 'One airport shuts for a week'],
+        ['Festival season', 'Demand at one city is up 60% for 25 days'],
       ])}
-      <p>Fuel never goes below 55% of normal or above 240%. When it’s high, long flights with thirsty old planes suffer first.</p>`],
-    ['cards', 'Dilemma cards', 'mail', 'All eight, and what each choice does', () => `
-      <p>Every month or so, something lands on your desk. If you don’t answer within 10 days, your staff take the second option.</p>
-      ${tip('This page gives away what each card does. Skip it if you’d rather find out.', true)}
-      ${R.cards.map((c, i) => `<div class="card" style="--c:${SCENES[i][1]}">${icon(SCENES[i][0])}<div><h3>${esc(c.title)}</h3><p>${esc(c.text)}</p><ul>${c.options.map((o, k) => `<li><b>${esc(o)}</b>: ${esc(c.hints[k])}</li>`).join('')}</ul></div></div>`).join('')}`],
+      <h2>Dilemma cards</h2>
+      <p>Every month or so, a decision lands on your desk. The card says what each choice does. If you don’t answer within 10 days, your staff take the second option.</p>`],
   ]],
   ['Look it up', [
     ['calculator', 'Route calculator', 'target', 'Try any two cities with any plane', () => `
@@ -386,16 +329,7 @@ const GROUPS = [
       <div class="tools"><label class="grow">Find a city, code or country<input id="af" type="search"></label></div><div id="places" class="wide"></div>`],
     ['airlines', 'Airlines', 'flag', 'The 24 you can fly, and where they start', () => `
       <p class="intro">They all begin with the same money and planes. What differs is the home airport, and how many people want to fly from it.</p>
-      ${table(['Airline', 'Home', 'Country', '#Size'], [...W.carriers].sort((a, b) => home(b).size - home(a).size).map(c => [`<span class="who">${tail(c, 30)}<b>${c.name}</b></span>`, `<a href="#/airport/${c.home}">${c.home}</a> ${esc(home(c).city)}`, esc(W.countries[home(c).country]), home(c).size]), 'mid')}
-      ${tip('A big home airport makes the early game easier. A small one means your best routes fly to other people’s cities, where you’ll need slots.')}`],
-    ['glossary', 'Glossary', 'bulb', 'The words, in one line each', () => `
-      ${table(['Word', 'Meaning'], [
-        ['Codeshare', 'A deal to sell seats on each other’s flights. {{deals}}'], ['Condition', 'How worn a plane is, from 0 to 100%. {{care}}'], ['Connecting traveller', 'Someone who changes planes at your hub. {{connections}}'],
-        ['Fare war', 'Both sides stuck at very low fares until one gives in. {{wars}}'], ['Head office', 'The cost of managing your network. {{costs}}'], ['Heat', 'How close a government is to breaking you up. {{politics}}'],
-        ['Hub', 'An airport where you own the terminal. {{hubs}}'], ['Load', 'How full a route’s planes are.'], ['Mastery', 'Medals a route earns for passengers carried. {{routes}}'],
-        ['Non-compete', 'A promise to stay off each other’s routes. {{deals}}'], ['Slot', 'Permission to use an airport. {{slots}}'], ['Squeeze', 'A fare war that ends if they give you a slot. {{squeeze}}'],
-        ['Standard fare', 'The normal ticket price for a distance. {{fares}}'], ['Trust', 'How far other airlines believe your promises. {{deals}}'], ['Value', 'What your airline is worth, and the final score. {{winning}}'],
-      ])}`],
+      ${table(['Airline', 'Home', 'Country', '#Size'], [...W.carriers].sort((a, b) => home(b).size - home(a).size).map(c => [`<span class="who">${tail(c, 30)}<b>${c.name}</b></span>`, `<a href="#/airport/${c.home}">${c.home}</a> ${esc(home(c).city)}`, esc(W.countries[home(c).country]), home(c).size]), 'mid')}`],
   ]],
   ['For builders', [
     ['api', 'Playing by code', 'chat', 'The API that people, scripts and AI agents share', () => `
@@ -445,7 +379,6 @@ function aircraftPage(kind) {
     ${facts([['Type', CLASS[k.class]], ['Unlocks at', W.stages[k.stage]], [cargo ? 'Carries' : 'Seats', load(k)], ['Range', `${num(k.range)} km`], ['Speed', `${num(k.speed)} km/h`], ['Price', usd(k.price)], ['Upkeep', `${usd(k.upkeep)} a day`], ['Sells for, new', usd(R.planes[i][0])], ['Sells for, worn', usd(R.planes[i][2])]])}
     <p>The ${k.name} opens at the {{career|${W.stages[k.stage]} stage}}. It burns ${usd(k.burn * 1000)} of fuel per 1,000 km at normal prices, or ${`$${(per(k) * 10).toFixed(2)}`} per ${cargo ? 'tonne' : 'seat'}.</p>
     ${k.kind === 'conc' ? '<p>Its passengers pay 2.6 times the normal fare to get there in less than half the time.</p>' : ''}
-    <p>A plane flies about 16 hours a day. With turnarounds, that makes ${[0.3, 0.65, 1].map(f => Math.round(k.range * f / 100) * 100).map(km => `${(16 / (2 * (km / k.speed + 0.9))).toFixed(1)} round trips over ${num(km)} km`).join(', ')}.</p>
     <h2>Similar aircraft</h2>${table(['Aircraft', cargo ? '#Tonnes' : '#Seats', '#Range', '#Price', cargo ? '#Fuel per tonne, 1,000 km' : '#Fuel per seat, 1,000 km'], [k, ...like].map(o => [o === k ? `<b>${o.name}</b>` : `<a href="#/aircraft/${o.kind}">${o.name}</a>`, num(o.seats), `${num(o.range)} km`, usd(o.price), `$${(per(o) * 10).toFixed(2)}`]))}` };
 }
 function airportPage(code) {

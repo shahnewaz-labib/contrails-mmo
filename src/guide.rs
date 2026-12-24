@@ -20,14 +20,13 @@ pub fn rules() -> Value {
         g.goals(0).into_iter().map(|x| x.0).collect::<Vec<_>>()
     };
     let goals: Vec<_> = (0..STAGES.len()).map(goals).collect();
-    let cards: Vec<_> = (0..DILEMMAS).map(|i| { let (title, text, options, hints) = dilemma(i, "DAC–DXB", "Nepal", "a rival"); json!({"title": title, "text": text, "options": options, "hints": hints}) }).collect();
     let service = |s: Service| json!({"name": s, "cost": s.cost(), "draw": s.draw(), "rating": s.rating()});
     let cabin = |c: Cabin| json!({"name": c, "seats": c.seats(), "fare": c.fare(), "rating": c.rating()});
     let upkeep = |u: Upkeep| json!({"name": u, "cost": u.cost(), "cond": u.target(), "risk": 1.0 - (1.0 - risk(u.target())).powi(365)});
     let me = &g.airlines[0];
     json!({
-        "days": GAME_DAYS, "seats": SEATS, "cast": CAST, "cash": START_CASH, "rep": me.rep, "trust": me.trust, "home_opinion": me.opinion[AIRPORTS[me.home].country],
-        "worth_days": WORTH_DAYS, "growth": GROWTH, "handling": HANDLING, "idle": IDLE, "delivery": DELIVERY, "outside": OUTSIDE,
+        "days": GAME_DAYS, "seats": SEATS, "cash": START_CASH, "rep": me.rep, "trust": me.trust, "home_opinion": me.opinion[AIRPORTS[me.home].country],
+        "worth_days": WORTH_DAYS, "growth": GROWTH, "handling": HANDLING, "idle": IDLE, "delivery": DELIVERY,
         "fares": ([0.5, 0.65, 0.8, 0.9, 1.0, 1.1, 1.2, 1.4, 1.6].map(|f| json!([f, fare_pull(f)]))),
         "tickets": ([300.0, 1000.0, 3000.0, 6000.0, 10000.0, 14000.0].map(|km| json!([km, ref_fare(km), freight_rate(km)]))),
         "office": ([1.0, 5.0, 10.0, 20.0, 30.0, 40.0, 60.0].map(|n| json!([n, office(n), office(n + 1.0) - office(n)]))),
@@ -41,7 +40,6 @@ pub fn rules() -> Value {
         "slot": {"answer": slots::ANSWER, "sulk": slots::SULK, "dump": slots::DUMP, "hold": HOLD, "bidding": BIDDING},
         "deal": {"partners": deals::PARTNERS, "term": deals::TERM, "renew": deals::RENEW, "most": deals::MOST, "betrayal": BETRAYAL},
         "politics": {"ban": BAN, "share": HEAT_SHARE, "home": HOME_SHARE, "lobby": LOBBY},
-        "cards": cards,
         // Room at each airport when a game starts, and what an empty one charges a newcomer.
         "airports": AIRPORTS.iter().map(|a| json!([scarce(a.slots), a.size * 150e3])).collect::<Vec<_>>(),
         "planes": KINDS.map(|k| json!([95.0, 72.0, 20.0].map(|cond| { let mut p = g.planes[0].clone(); (p.kind, p.cond) = (k, cond); Game::resale(&p) }).to_vec())),
