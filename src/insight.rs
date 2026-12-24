@@ -25,6 +25,9 @@ impl Game {
 
         // What each thing costs a day, so the worst comes first.
         let mut why: Vec<(f64, String)> = vec![];
+        if war.is_none() && let Some(w) = self.wars.iter().find(|w| w.hit.contains(&r.id)) {
+            why.push((self.undercut(r.id), format!("{} is undercutting you here with cheap connections. It wants your slot at {}.", name(w.a), w.demand.map_or("an airport", |d| AIRPORTS[d].code))));
+        }
         if let Some(f) = war {
             let lost = r.pax * rate * (r.fare - now).max(0.0);
             why.push((lost, format!("Your fare war with {} holds tickets at ${:.0}. At your own price you'd take about {} a day more.", name(f.airline), rate * now, money(lost))));

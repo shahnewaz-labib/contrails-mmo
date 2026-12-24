@@ -5,22 +5,22 @@ use crate::sim::*;
 use serde_json::{Value, json};
 
 /// The bank lends this much to anyone, plus a share of what your planes would fetch today.
-const BASE: f64 = 15e6;
-const SHARE: f64 = 0.6;
+pub const BASE: f64 = 15e6;
+pub const SHARE: f64 = 0.6;
 /// Yearly interest with almost no debt, and what the last dollar of credit adds.
-const LOW: f64 = 0.08;
-const CLIMB: f64 = 0.17;
+pub const LOW: f64 = 0.08;
+pub const CLIMB: f64 = 0.17;
 /// Share of the debt due each month.
 pub const DUE: f64 = 0.02;
 /// It calls when the debt passes this much of the limit, and is happy again once it's down to that much.
-const ALARM: f64 = 1.02;
-const CALM: f64 = 0.95;
+pub const ALARM: f64 = 1.02;
+pub const CALM: f64 = 0.95;
 /// Days to get back under the limit, and to climb out of the red.
 pub const NOTICE: u32 = 30;
 /// What the bank gets for planes it sells in a hurry.
-const HASTE: f64 = 0.8;
+pub const HASTE: f64 = 0.8;
 /// Days without new loans after a bankruptcy.
-const FROZEN: u32 = 120;
+pub const FROZEN: u32 = 120;
 
 /// Yearly interest at a given debt.
 pub fn rate(debt: f64, limit: f64) -> f64 { LOW + CLIMB * (debt / limit).clamp(0.0, 1.0).powi(2) }

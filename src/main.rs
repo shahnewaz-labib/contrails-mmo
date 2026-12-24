@@ -2,11 +2,13 @@ mod ai;
 mod bank;
 mod deals;
 mod growth;
+mod guide;
 mod fits;
 mod insight;
 mod paper;
 mod places;
 mod sim;
+mod slots;
 mod world;
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +22,7 @@ const SAVE: &str = "save.json";
 /// Real seconds per game day at speed 1, 2, 3.
 const DAY_SECS: [f64; 3] = [3.0, 1.0, 0.35];
 /// Names this version of the page, so one left open can tell it's out of date.
-static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| mark(&[include_bytes!("../web/index.html").as_slice(), include_bytes!("../web/app.js"), include_bytes!("../web/art.js"), include_bytes!("../web/land.js"), include_bytes!("../web/ink.js"), include_bytes!("../web/gl.js"), include_bytes!("../web/style.css")].concat()));
+static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| mark(&[include_bytes!("../web/index.html").as_slice(), include_bytes!("../web/app.js"), include_bytes!("../web/art.js"), include_bytes!("../web/land.js"), include_bytes!("../web/ink.js"), include_bytes!("../web/gl.js"), include_bytes!("../web/style.css"), include_bytes!("../web/wiki.html"), include_bytes!("../web/wiki.js"), include_bytes!("../web/wiki.css")].concat()));
 fn mark(bytes: &[u8]) -> String { format!("{:016x}", bytes.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))) }
 
 const SAVE_EVERY: Duration = Duration::from_secs(5);
@@ -347,12 +349,26 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
         (Method::Get, "/ink.js") => file(include_bytes!("../web/ink.js"), "text/javascript; charset=utf-8"),
         (Method::Get, "/gl.js") => file(include_bytes!("../web/gl.js"), "text/javascript; charset=utf-8"),
         (Method::Get, "/style.css") => file(include_bytes!("../web/style.css"), "text/css; charset=utf-8"),
+        (Method::Get, "/wiki") => file(include_bytes!("../web/wiki.html"), "text/html; charset=utf-8"),
+        (Method::Get, "/wiki.js") => file(include_bytes!("../web/wiki.js"), "text/javascript; charset=utf-8"),
+        (Method::Get, "/wiki.css") => file(include_bytes!("../web/wiki.css"), "text/css; charset=utf-8"),
         (Method::Get, "/figtree.woff2") => file(include_bytes!("../web/figtree.woff2"), "font/woff2"),
         (Method::Get, "/borders.json") => file(include_bytes!("../web/borders.json"), "application/json"),
         (Method::Get, "/countries.json") => file(include_bytes!("../web/countries.json"), "application/json"),
         (Method::Get, "/api/world") => send(Ok(Room::world())),
+        // The wiki needs no seat: it knows the rules, not the game.
+        (Method::Get, "/api/rules") => send(Ok(guide::rules())),
+        (Method::Get, "/api/busiest") => send(arg("from").and_then(world::airport).map(guide::busiest).ok_or((400, "Say which airport".to_string()))),
+        (Method::Get, "/api/calc") => send(match (arg("a").and_then(world::airport), arg("b").and_then(world::airport)) {
+            (Some(a), Some(b)) if a != b => {
+                let number = |k: &str, or: f64, lo: f64, hi: f64| arg(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(or).clamp(lo, hi);
+                let service = arg("service").and_then(|s| serde_json::from_value(json!(s)).ok()).unwrap_or_default();
+                Ok(guide::calculate(a, b, number("size", 0.0, 0.0, 150.0), number("fare", 1.0, 0.5, 1.6), service))
+            }
+            _ => no(400, "Need two different airports"),
+        }),
         (Method::Get, "/api/lobby") => send(Ok(room.lock().unwrap().lobby(local))),
-        (Method::Get, "/api/state" | "/api/quote" | "/api/ideas" | "/api/fits" | "/api/history" | "/api/deal" | "/api/paper") => {
+        (Method::Get, "/api/state" | "/api/quote" | "/api/ideas" | "/api/fits" | "/api/slots" | "/api/history" | "/api/deal" | "/api/paper") => {
             let r = room.lock().unwrap();
             send(match (r.seat_of(&key), path) {
                 (None, _) => no(401, "Join the game first"),
@@ -370,6 +386,7 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
                     (Some(with), Some(deal)) if with != me && with < r.game.airlines.len() => Ok(r.game.deal_view(me, with, deal)),
                     _ => no(400, "Say who with and which deal"),
                 },
+                (Some(me), "/api/slots") => arg("airport").and_then(world::airport).map(|ap| r.game.slots_view(me, ap)).ok_or((400, "Say which airport".to_string())),
                 (Some(me), "/api/ideas") => Ok(r.game.ideas(me)),
                 (Some(me), "/api/fits") => arg("plane").and_then(|p| p.parse().ok()).and_then(|p| r.game.fits(me, p)).ok_or((404, "That isn't your plane".to_string())),
                 (Some(me), _) => match (arg("a").and_then(world::airport), arg("b").and_then(world::airport)) {
@@ -417,12 +434,17 @@ fn headless(games: u64) {
         let mut last = 0;
         while !g.finished {
             g.step();
-            for n in g.news.iter().filter(|n| n.id > last) { *seen.entry(n.kind.clone()).or_default() += 1; }
+            for n in g.news.iter().filter(|n| n.id > last) { if n.text.contains("hands over") || n.text.contains("their fare war is over") { *seen.entry("squeezed".into()).or_default() += 1; } if n.text.contains("It wants a slot") { *seen.entry("squeeze".into()).or_default() += 1; } *seen.entry(n.kind.clone()).or_default() += 1; }
             last = g.news.last().map_or(last, |n| n.id);
             if let Some(p) = g.papers.last().filter(|p| read && p.day == g.day() && g.steps % STEPS_PER_DAY as u64 == 0) {
                 println!("\n=== {seed}/{} day {} | {}", p.no, p.day, p.advert);
                 for s in &p.stories { println!("  [{}] {} -- {}", s.icon, s.head, s.text); }
                 println!("  quote {:?} | {:?}\n  letters {:?}", p.quote, p.numbers, p.letters);
+            }
+            if g.steps % (180 * STEPS_PER_DAY as u64) == 0 {
+                let full = (0..world::AIRPORTS.len()).filter(|&i| g.used_slots(i) >= g.slots[i]).count();
+                let hot = g.routes.iter().filter(|r| g.routes.iter().any(|s| s.rivals(r))).count();
+                println!("  day {}: {full} full airports, {hot} of {} routes contested", g.day(), g.routes.len());
             }
             if g.steps % (365 * STEPS_PER_DAY as u64) == 0 {
                 println!("seed {seed} year {}", g.day() / 365);
@@ -464,6 +486,34 @@ mod tests {
         g
     }
     fn open(a: &str, b: &str) -> Command { Command::OpenRoute { a: a.into(), b: b.into(), kind: world::Kind::A320, borrow: false, fare: None, service: growth::Service::Comfort } }
+
+    /// Every command is listed on the wiki's API page.
+    #[test]
+    fn the_wiki_lists_every_command() {
+        let (sim, wiki) = (include_str!("sim.rs"), include_str!("../web/wiki.js"));
+        let list = sim.split("pub enum Command {").nth(1).unwrap().split("\n}").next().unwrap();
+        let mut seen = 0;
+        for line in list.lines().map(str::trim).filter(|l| l.starts_with(char::is_uppercase)) {
+            let name: String = line.chars().take_while(|c| c.is_alphanumeric()).collect();
+            let snake: String = name.chars().enumerate().flat_map(|(i, c)| if c.is_uppercase() && i > 0 { vec!['_', c.to_ascii_lowercase()] } else { vec![c.to_ascii_lowercase()] }).collect();
+            assert!(wiki.contains(&format!("['{snake}', ")), "the wiki doesn't mention {snake}");
+            seen += 1;
+        }
+        assert!(seen > 25);
+    }
+
+    /// The calculator is the game's own economy: it agrees with the quote a new airline gets.
+    #[test]
+    fn the_calculator_matches_the_game() {
+        let g = Game::new(5, 0);
+        let (a, b) = (world::airport("DAC").unwrap(), world::airport("CCU").unwrap());
+        let real = g.estimates(0, a, b, false, None);
+        let v = guide::calculate(a, b, 0.0, 1.0, growth::Service::Comfort);
+        for (i, k) in world::KINDS.iter().enumerate().filter(|(_, k)| !k.cargo()) {
+            assert!((v["kinds"][i]["profit"].as_f64().unwrap() - real[i].profit).abs() < 1.0, "{}", k.spec().name);
+        }
+        assert!(guide::rules()["goals"][5].as_array().unwrap().is_empty());
+    }
 
     #[test]
     fn unchanged_state_is_not_sent_twice() {
@@ -608,9 +658,89 @@ mod tests {
         g.apply(0, Command::BreakDeal { with: 1, deal: Deal::NonCompete }).unwrap();
         assert!(g.airlines[0].trust < trust);
         g.apply(0, open("DAC", "DXB")).unwrap();
-        g.apply(0, Command::DeclareWar { on: 1 }).unwrap();
+        g.apply(0, Command::DeclareWar { on: 1, demand: None }).unwrap();
         g.apply(1, Command::Concede { to: 0 }).unwrap();
         assert!(g.routes.iter().all(|r| r.airline == 0) && g.truce(0, 1));
+    }
+
+    /// Dubai's airline holds a slot at Singapore, which is full. Biman flies to both ends of nothing yet.
+    fn slot_game() -> (Game, usize) {
+        let mut g = quiet();
+        for a in &mut g.airlines { a.cash = 500e6; }
+        g.apply(1, open("DXB", "SIN")).unwrap();
+        let sin = world::airport("SIN").unwrap();
+        g.slots[sin] = 1;
+        (g, sin)
+    }
+
+    #[test]
+    fn a_slot_can_be_bought() {
+        let (mut g, sin) = slot_game();
+        assert!(g.apply(0, open("DAC", "SIN")).unwrap_err().contains("no free slots"));
+        g.apply(0, Command::AskSlot { from: 1, airport: "SIN".into(), pay: 5e6 }).unwrap();
+        assert!(g.apply(0, Command::AskSlot { from: 1, airport: "SIN".into(), pay: 6e6 }).is_err(), "one offer at a time");
+        let id = g.slot_asks[0].id;
+        assert!(g.apply(0, Command::AnswerSlot { ask: id, accept: true }).is_err(), "only the owner can say yes");
+        g.apply(1, Command::PriceSlot { ask: id, pay: 30e6 }).unwrap();
+        let (id, cash) = (g.slot_asks[0].id, (g.airlines[0].cash, g.airlines[1].cash));
+        assert!(g.apply(0, Command::PriceSlot { ask: id, pay: 1.0 }).is_err(), "the owner's price is final");
+        g.apply(0, Command::AnswerSlot { ask: id, accept: true }).unwrap();
+        assert_eq!((g.airlines[0].cash, g.airlines[1].cash), (cash.0 - 30e6, cash.1 + 30e6));
+        assert!(!g.routes.iter().any(|r| r.airline == 1) && g.auctions.is_empty() && g.used_slots(sin) == 1);
+        g.apply(0, open("DAC", "SIN")).unwrap();
+        assert!(g.held.is_empty() && g.used_slots(sin) == 1);
+    }
+
+    #[test]
+    fn a_refusal_stands_and_a_broke_buyer_gets_nothing() {
+        let (mut g, _) = slot_game();
+        assert!(g.apply(0, Command::AskSlot { from: 1, airport: "SIN".into(), pay: f64::NAN }).is_err());
+        assert!(g.apply(0, Command::AskSlot { from: 1, airport: "DXB".into(), pay: 1e6 }).is_err(), "hubs have no slots to sell");
+        g.apply(0, Command::AskSlot { from: 1, airport: "SIN".into(), pay: 400e6 }).unwrap();
+        let id = g.slot_asks[0].id;
+        g.airlines[0].cash = 1e6;
+        assert!(g.apply(1, Command::AnswerSlot { ask: id, accept: true }).is_err());
+        assert!(g.routes.iter().any(|r| r.airline == 1), "nothing moves unless it's paid for");
+        g.apply(1, Command::AnswerSlot { ask: id, accept: false }).unwrap();
+        g.airlines[0].cash = 500e6;
+        assert!(g.apply(0, Command::AskSlot { from: 1, airport: "SIN".into(), pay: 400e6 }).unwrap_err().contains("just said no"));
+        for _ in 0..30 * STEPS_PER_DAY { g.step(); }
+        g.apply(0, Command::AskSlot { from: 1, airport: "SIN".into(), pay: 10e6 }).unwrap();
+    }
+
+    #[test]
+    fn a_squeeze_hurts_both_and_never_forces() {
+        let (mut g, sin) = slot_game();
+        for _ in 0..12 * STEPS_PER_DAY { g.step(); }
+        let demand = || Command::DeclareWar { on: 1, demand: Some("SIN".into()) };
+        assert!(g.apply(0, demand()).unwrap_err().contains("both ends"));
+        // Fly to both ends of their route, and connections through Dhaka undercut it.
+        g.slots[sin] = 2;
+        g.apply(0, open("DAC", "SIN")).unwrap();
+        g.apply(0, open("DAC", "DXB")).unwrap();
+        for _ in 0..12 * STEPS_PER_DAY { g.step(); }
+        let (them, us, hit) = g.squeeze_cost(0, 1);
+        assert!(them > 1e3 && us > 0.0 && us < them && hit.len() == 1, "{them} {us} {hit:?}");
+        let calm = g.clone();
+        g.apply(0, demand()).unwrap();
+        let fare = |g: &Game| { let r = g.routes.iter().find(|r| r.airline == 1).unwrap(); g.fare_now(&g.lookup(), r) };
+        assert!(fare(&calm) > 0.9 && fare(&g) < 0.7);
+        let mut peace = calm.clone();
+        for _ in 0..5 * STEPS_PER_DAY { g.step(); peace.step(); }
+        for i in [0, 1] { assert!(g.airlines[i].cash < peace.airlines[i].cash, "both pay for it"); }
+        // Giving in hands over the slot.
+        let mut lost = g.clone();
+        lost.apply(1, Command::Concede { to: 0 }).unwrap();
+        assert!(lost.held.iter().any(|h| (h.airline, h.airport) == (0, sin)) && !lost.routes.iter().any(|r| r.airline == 1) && lost.truce(0, 1));
+        // Selling ends it too.
+        let mut sold = g.clone();
+        sold.apply(1, Command::SellSlot { to: 0, airport: "SIN".into(), pay: 20e6 }).unwrap();
+        let ask = sold.slot_asks[0].id;
+        sold.apply(0, Command::AnswerSlot { ask, accept: true }).unwrap();
+        assert!(sold.wars.is_empty() && sold.held.len() == 1);
+        // Sitting it out costs money, but the slot stays.
+        for _ in 0..90 * STEPS_PER_DAY { g.step(); }
+        assert!(g.wars.is_empty() && g.held.is_empty() && fare(&g) > 0.9 && g.routes.iter().any(|r| r.airline == 1));
     }
 
     #[test]

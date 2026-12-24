@@ -6,7 +6,7 @@ const usd = v => { const s = v < 0 ? '−' : '', a = Math.abs(v); return s + (a 
 const gain = v => `<span class="${v < 0 ? 'bad' : 'good'}">${v < 0 ? '' : '+'}${usd(v)}</span>`;
 const model = kind => WORLD.kinds.find(k => k.kind === kind);
 
-let WORLD = null, S = null, L = null, sel = null, quote = null, ideas = null, fits = null, view = null, drag = null, hover = null;
+let WORLD = null, S = null, L = null, sel = null, quote = null, ideas = null, fits = null, holders = null, view = null, drag = null, hover = null;
 let past = null, askedPast = 0; // everyone's value, day by day, for the race chart
 let seenNews = null, pressing = false, intro = false, pairCode = null, lastSpeed = 1, visual = 0, lastFrame = 0;
 const legs = new Map();
@@ -567,6 +567,7 @@ async function refresh() {
   if (racing()) { askedPast = Date.now(); const h = await get('/api/history'); if (S && h) { past = h; render(); } }
   if (s?.type === 'ideas' || picking) { const list = await get('/api/ideas'); if (S && (picking || sel === s)) { ideas = list; render(); } }
   if (s?.type === 'plane' && S.fleet.some(p => p.id === s.id)) { const f = await get(`/api/fits?plane=${s.id}`); if (S && f && sel === s) { fits = f; render(); } }
+  if (s?.type === 'airport') { const h = await get(`/api/slots?airport=${code(s.i)}`); if (S && h && sel === s) { holders = h; render(); } }
   const r = s?.type === 'route' && S.routes.find(q => q.id === s.id);
   if (s?.type === 'plan' || (r && r.airline === S.me)) {
     const q = await getQuote(r ? r.a : s.a, r ? r.b : s.b, r ? r.cargo : s.cargo, s.type === 'plan' ? s : null);
@@ -819,7 +820,7 @@ const PAGES = {
     const tabs = seg('tweak', !!sel.routes, [[false, 'Overview', { routes: false }], [true, `Routes, ${l.routes}`, { routes: true }]]), month = l.value - l.trend[0] * 1e5;
     if (sel.routes) return { icon: 'person', tint: 'gold', title: l.name, sub: `${WORLD.stages[l.stage]} airline, worth ${usd(l.value)}`, html: tabs + rivalRoutes(to) };
     return { icon: 'person', tint: 'gold', title: l.name, sub: `${who === 'human' ? 'A player. ' : who === 'agent' ? 'An AI agent. ' : ''}${WORLD.stages[l.stage]} airline, worth ${usd(l.value)}`, html: tabs + `<div class="hero" style="--c:${l.color}"><div>${logo(l, 84)}<div><h3>${esc(l.name)}</h3><p>Hubs: ${l.hubs.map(code).join(', ')}</p><p>Worth ${usd(l.value)}${l.trend.length > 1 ? `, ${month < 0 ? 'down' : 'up'} ${usd(Math.abs(month))} in ${l.trend.length - 1} day${l.trend.length === 2 ? '' : 's'}` : ''}</p></div></div>${stats([['routes', l.routes], ['aircraft', l.planes], ['rating', stars(l.rep)]])}</div>`
-      + (l.war ? note('<b>Fare war.</b> Shared routes are stuck at rock-bottom fares. Whoever gives in leaves their best one.', 'bad', 'flame') + btn('concede', 'Surrender', { to }, 'quiet') : '')
+      + warHtml(to)
       + box(row('How they feel about you', who ? 'ask them' : mood(l.relation)) + bar((l.relation + 100) / 2, l.relation < 0 ? '#c3203a' : '#1aa867', true) + row('Keeps their word', `${Math.round(l.trust)}%`) + bar(l.trust, l.trust < 40 ? '#c3203a' : '#1aa867'))
       + label('Deals') + list(deal('codeshare', 'Codeshare', 'Where your routes meet, you fill each other’s planes') + deal('non_compete', 'Non-compete', 'You each promise to leave certain routes or hubs alone'))
       + (l.codeshare || l.non_compete ? '<p class="dim">Breaking a deal early costs you 25 trust with everyone. Letting it run out is free.</p>' : '')
@@ -831,8 +832,9 @@ const PAGES = {
     const count = S.airlines.map((l, i) => [l, here.filter(r => r.airline === i).length, i]).filter(x => x[1]).sort((x, y) => y[1] - x[1]), q = S.auctions.find(q => q.airport === sel.i), min = q && q.bid * (q.leader === null ? 1 : 1.1);
     const serve = here.some(r => r.airline === S.me);
     return { icon: 'hub', tint: hub ? 'green' : 'blue', title: `${a.code}, ${a.city}`, sub: c.name, html: (a.closed ? note(`Closed by storms for ${a.closed} more days`, 'bad', 'alert') : '') + (a.festive ? note(`Festival crowds for ${a.festive} more days`, 'ok', 'star') : '')
-      + (hub ? note(`Your ${WORLD.hub_levels[hub.level].name.toLowerCase()}. You own the terminal, so you need no slots here.`, 'ok', 'hub') : box(`<h3>Slots</h3>${row('In use', `${a.used} of ${a.slots}${a.used >= a.slots ? ' <span class="bad">full</span>' : ''}`)}<div class="pips">${Array.from({ length: Math.max(a.slots, a.used) }, (_, i) => `<i style="${i < a.used ? 'background:#7f93ae' : ''}"></i>`).join('')}</div>${row('A slot costs you', a.held ? 'nothing, you hold one' : usd(a.fee))}`))
+      + (hub ? note(`Your ${WORLD.hub_levels[hub.level].name.toLowerCase()}. You own the terminal, so you need no slots here.`, 'ok', 'hub') : box(`<h3>Slots</h3>${row('In use', `${a.used} of ${a.slots}${a.used >= a.slots ? ' <span class="bad">full</span>' : ''}`)}<div class="pips">${Array.from({ length: Math.max(a.slots, a.used) }, (_, i) => `<i style="${i < a.used ? 'background:#7f93ae' : ''}"></i>`).join('')}</div>${a.held ? row('A slot costs you', 'nothing, you hold one') : a.used < a.slots ? row('A slot costs you', usd(a.fee)) : ''}`))
       + (q ? box(`<h3>Slot auction</h3>${row(q.leader === null ? 'Opening bid' : `${esc(S.airlines[q.leader].name)} leads`, usd(q.bid))}${row('Closes in', `${q.ends_in} days`)}${btn('bid', q.leader === S.me ? 'You’re winning' : `Bid ${usd(min)}`, { airport: a.code, amount: min }, 'green', !!hub || q.leader === S.me || min > S.self.cash)}`, 'sun') : '')
+      + slotsHtml(sel.i, hub)
       + (!hub && serve && g.hub_cost !== null ? (g.hubs.length < g.hub_limit ? barredHub(sel.i) >= 0 ? breakPact(barredHub(sel.i), 'a hub here') : btn('open_hub', `${icon('hub')} Open a hub here<small>${usd(g.hub_cost)}</small>`, { airport: a.code }, 'green', S.self.cash < g.hub_cost || c.opinion < 0) : '') : '')
       + label('Who flies here') + (count.length ? list(count.map(([l, n, i]) => li(logo(l, 42), esc(l.name), l.hubs.includes(sel.i) ? 'Their hub' : '', `${n} route${n > 1 ? 's' : ''}`, i === S.me ? 'routes' : 'airline', { i })).join('')) : '<p class="dim">Nobody. Yet.</p>')
       + box(`<h3>${esc(c.name)}: ${mood(c.opinion)}</h3>${bar((c.opinion + 100) / 2, c.opinion < 0 ? '#c3203a' : '#1aa867', true)}${row('Monopoly heat', `${Math.round(c.heat)}%`)}${bar(c.heat, '#e06a1f')}${c.heat > 50 ? note('Regulators are building a case against you.', 'bad', 'capitol') : ''}${btn('lobby', c.lobby_in ? `Lobbied. Wait ${c.lobby_in} days` : `${icon('capitol')} Lobby them, $2.0M`, { country: a.country }, '', !!c.lobby_in || S.self.cash < 2e6)}`),
@@ -845,7 +847,7 @@ const PAGES = {
     const g = S.growth;
     return { icon: 'dots', tint: 'blue', title: 'More', html: label('Your network') + list(li(tint('bulb', 'gold'), 'Do this next', 'Where one more plane or route earns most', '', 'ideas') + li(tint('hub', 'green'), 'Your hubs', `${g.hubs.length} of ${g.hub_limit} open`, '', 'hubs') + li(tint('box', 'teal'), 'Cargo contracts', g.stage < 3 ? 'Opens at the Major stage' : `${g.contracts.filter(c => !c.active).length} on offer`, '', 'contracts'))
       + label('Progress') + list(li(tint('flag', 'orange'), 'Career', `${g.stage_name} airline`, '', 'career') + li(tint('flask', 'orange'), 'Research centre', `${g.research.filter(r => r.done).length} of 12 researched`, g.lab ? `${g.lab.left} days` : '', 'research_page') + li(tint('star', 'gold'), 'Aviation challenges', 'Three new ones every month', '', 'challenges') + li(tint('trophy', 'gold'), 'Rivals and deals', 'Rankings, codeshares, fare wars', '', 'rivals') + li(tint('chat', 'blue'), 'Airline news', 'What everyone’s up to', '', 'news'))
-      + label('Game') + list(li(tint('gear', 'blue'), 'Settings', 'Map, other devices, new game', '', 'settings')) };
+      + label('Game') + list(li(tint('bulb', 'gold'), 'Wiki', 'How everything works, with a route calculator', '', 'wiki') + li(tint('gear', 'blue'), 'Settings', 'Map, other devices, new game', '', 'settings')) };
   },
   settings() {
     const my = S.airlines[S.me];
@@ -858,7 +860,7 @@ PAGES.hubs = () => ({ icon: 'hub', tint: 'green', title: 'Your hubs', sub: `${S.
 PAGES.research_page = () => ({ icon: 'flask', tint: 'orange', title: 'Research centre', sub: 'Twelve upgrades, one at a time', html: researchHtml() });
 
 function newsHtml() {
-  const color = { war: 'red', betrayal: 'red', incident: 'red', deal: 'green', hub: 'green', route: 'teal', star: 'gold', trophy: 'gold', career: 'orange', bank: 'red', auction: 'gold', world: 'gold' }, ago = d => d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`;
+  const color = { slot: 'gold', war: 'red', betrayal: 'red', incident: 'red', deal: 'green', hub: 'green', route: 'teal', star: 'gold', trophy: 'gold', career: 'orange', bank: 'red', auction: 'gold', world: 'gold' }, ago = d => d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`;
   return (S.paper ? label('The Contrail') + list(li(tint('mail', 'gold'), esc(S.paper.head || 'Latest issue'), `Issue ${S.paper.no}, ${ago(S.day - S.paper.day)}`, '', 'read_paper')) : '') + label('Latest') + list(S.news.map(n => li(tint(NEWS_ICON[n.kind] || 'star', color[n.kind] || 'blue'), esc(n.text), ago(S.day - n.day))).join(''));
 }
 function upgrades(ps) {
@@ -995,14 +997,14 @@ function update(auto) {
   paint('bell', icon('bell') + (about ? `<span class="badge">${about}</span>` : '')); paint('gear', icon('gear')); paint('tohome', icon('target')); paint('toglobe', icon('globe'));
   paint('allroutes', `${icon('route')}${showRivals ? 'All routes' : 'Your routes'}`); paint('mode', `${icon('map')}${MODES[mode]}`);
   const parked = S.fleet.filter(p => p.route === null).length, root = sel && (ROOTS.includes(sel.type) ? sel.type : { route: 'routes', plan: 'routes', ideas: 'routes', plane: 'fleet', model: 'fleet', airline: 'rivals', career: 'company' }[(sel.type)]);
-  paint('dock', [['routes', 'route', 'Routes'], ['fleet', 'plane', 'Fleet', parked], ['company', 'trophy', 'Airline'], ['rivals', 'person', 'Rivals', S.offers.filter(o => !ignored.has(o.id)).length], ['more', 'dots', 'More', g.contracts.filter(c => !c.active).length]].map(([t, i, name, b]) => `<button class="${root === t ? 'on' : ''}" ${data(t)}>${icon(i)}${name}${b ? `<span class="badge">${b}</span>` : ''}</button>`).join(''));
+  paint('dock', [['routes', 'route', 'Routes'], ['fleet', 'plane', 'Fleet', parked], ['company', 'trophy', 'Airline'], ['rivals', 'person', 'Rivals', S.offers.filter(o => !ignored.has(o.id)).length + S.slot_asks.filter(a => a.yours).length], ['more', 'dots', 'More', g.contracts.filter(c => !c.active).length]].map(([t, i, name, b]) => `<button class="${root === t ? 'on' : ''}" ${data(t)}>${icon(i)}${name}${b ? `<span class="badge">${b}</span>` : ''}</button>`).join(''));
   readPaper ??= S.paper ? S.paper.no - 1 : 0;
   const fresh = S.paper && S.paper.no > readPaper && !paper;
   $('paper').hidden = !paper; if (paper) paint('paper', paperHtml(paper));
-  paint('inbox', (fresh ? `<div class="mail press"><div class="roll">${icon('mail')}</div><p><b>The Contrail, issue ${S.paper.no}</b><br><span>${esc(S.paper.head || '')}</span></p><div class="acts">${btn('read_paper', 'Read it', { no: S.paper.no }, 'blue')}${btn('skip_paper', 'Skip')}</div></div>` : '') + S.offers.filter(o => !ignored.has(o.id)).map(o => { const f = S.airlines[o.with], v = o.gain + o.pay; return `<div class="mail">${logo(f)}<p><b>${esc(f.name)}</b> ${o.counter ? 'want money for' : o.renew ? 'want to renew' : 'offers'} a ${DEALS[o.deal]}.<br><span class="dim">${v >= 500 ? `Worth about ${usd(v)} a day to you` : `${o.expires - S.day} days to answer`}</span></p><div class="acts">${btn('see_deal', 'See the deal', { id: o.id }, 'blue')}${btn('ignore', 'Ignore', { id: o.id })}</div></div>`; }).join(''));
+  paint('inbox', slotMail() + (fresh ? `<div class="mail press"><div class="roll">${icon('mail')}</div><p><b>The Contrail, issue ${S.paper.no}</b><br><span>${esc(S.paper.head || '')}</span></p><div class="acts">${btn('read_paper', 'Read it', { no: S.paper.no }, 'blue')}${btn('skip_paper', 'Skip')}</div></div>` : '') + S.offers.filter(o => !ignored.has(o.id)).map(o => { const f = S.airlines[o.with], v = o.gain + o.pay; return `<div class="mail">${logo(f)}<p><b>${esc(f.name)}</b> ${o.counter ? 'want money for' : o.renew ? 'want to renew' : 'offers'} a ${DEALS[o.deal]}.<br><span class="dim">${v >= 500 ? `Worth about ${usd(v)} a day to you` : `${o.expires - S.day} days to answer`}</span></p><div class="acts">${btn('see_deal', 'See the deal', { id: o.id }, 'blue')}${btn('ignore', 'Ignore', { id: o.id })}</div></div>`; }).join(''));
   const newest = S.news[0]?.id || 0;
   if (seenNews !== null) for (const n of S.news.filter(n => n.id > seenNews).reverse())
-    if (n.kind === 'war' || n.kind === 'betrayal' ? n.text.includes(me.name) : ['bank', 'incident', 'politics', 'card', 'career', 'research', 'trophy', 'cargo', 'star'].includes(n.kind) ? n.who === S.me : n.kind === 'world') toast(n.text);
+    if (n.kind === 'war' || n.kind === 'betrayal' ? n.text.includes(me.name) : ['bank', 'incident', 'politics', 'card', 'career', 'research', 'trophy', 'cargo', 'star', 'slot'].includes(n.kind) ? n.who === S.me : n.kind === 'world') toast(n.text);
   seenNews = newest;
   if (S.finished || s.card) { shop = null; if (s.card) paper = null; }
   modal(); render(auto); if (asking) confirmBox();
@@ -1025,7 +1027,7 @@ function modal() {
   if (L) {
     art = fleetArt();
     const pair = `<label for="code">Already playing on another device? Enter its code</label><div class="codebox"><input id="code" inputmode="numeric" maxlength="6" placeholder="6 digits">${btn('usecode', 'Connect')}</div>`;
-    if (L.fresh) h = `<h1>Run an airline. Make enemies.</h1><ul><li>Open routes from your <b>hub</b>. Planes fly them on their own.</li><li>Tune fares and service, then grow from turboprops to an A380.</li><li>Sign deals with rivals, or start a fare war.</li></ul><p>Most valuable airline after three years wins.</p>${carrierPicker()}${btn('begin', 'Take off', {}, 'green full')}`;
+    if (L.fresh) h = `<h1>Run an airline. Make enemies.</h1><ul><li>Open routes from your <b>hub</b>. Planes fly them on their own.</li><li>Tune fares and service, then grow from turboprops to an A380.</li><li>Sign deals with rivals, or start a fare war.</li></ul><p>Most valuable airline after three years wins. New here? <a href="/wiki#/start" target="airline-wiki">Read how to start</a>.</p>${carrierPicker()}${btn('begin', 'Take off', {}, 'green full')}`;
     else h = `<h1>Pick your airline</h1><p class="dim">The game is on day ${L.day} of ${L.days}. You take over the airline’s planes, debts and enemies.</p>`
       + L.airlines.map((a, i) => a.player ? `<div class="pick">${seat(a, a.player === 'agent' ? 'Flown by an AI agent' : 'Taken by a player', L.local ? btn('release', 'Free this seat', { airline: i }, 'quiet') : '')}</div>` : `<button class="pick" ${data('join', { airline: i })} ${L.finished ? 'disabled' : ''}>${seat(a, a.home, '<div class="end">Play</div>')}</button>`).join('')
       + pair + (L.can_start ? `<h1 style="font-size:20px;margin-top:14px">Or start a new game</h1><p class="dim">This ends the current one.</p>${carrierPicker()}${btn('begin', 'Start new game', {}, 'full')}` : '');
@@ -1082,7 +1084,12 @@ const CONFIRM = {
   close_route: a => { const r = S.routes.find(r => r.id === a.route); return r && { title: `Close ${ends(r).map(code).join(' → ')}?`, text: `${r.planes.length === 1 ? 'Its plane is' : `Its ${r.planes.length} planes are`} parked, still yours. ${r.cargo ? '' : 'Mastery starts again from zero if you come back. '}Opening it again may cost slot fees.`, rows: [['It makes', `${gain(r.profit)} a day`]], go: 'Close route', red: true }; },
   break_deal: a => { const l = S.airlines[a.with], p = l.deals.find(p => p.deal === a.deal), t = S.airlines[S.me].trust; return p && { title: `Break your ${DEALS[a.deal].replace('-', '\u2011')} with ${esc(l.name)}?`, text: `They’ll resent it, and every airline will trust you less.${p.deal === 'non_compete' ? ' They’re free of their side of it too.' : ''} It ends on its own in ${p.ends_in} days, at no cost.`, rows: [['Your trust', `${Math.round(t)}% → <b class="bad">${Math.round(Math.max(0, t - 25))}%</b>`], ...(p.pay ? [[p.pay > 0 ? 'You lose' : 'You save', `${usd(Math.abs(p.pay))} a day`]] : [])], go: 'Break it', red: true }; },
   declare_war: a => { const l = S.airlines[a.on]; return !l.war && { title: `Start a fare war with ${esc(l.name)}?`, text: `Fares on the ${l.shared} route${l.shared === 1 ? '' : 's'} you share drop to rock bottom, for both of you, for up to 90 days.${l.deals.length ? ' It also breaks your deals with them, so every airline trusts you 25 points less.' : ''}`, go: 'Start the war', red: true }; },
-  concede: a => { const l = S.airlines[a.to]; return l.war && { title: `Surrender to ${esc(l.name)}?`, text: 'The war ends with a 90-day truce, and you close the busiest route you share with them.', go: 'Surrender', red: true }; },
+  squeeze: a => { const l = S.airlines[a.on], ids = a.routes.map(id => S.routes.find(r => r.id === id)).filter(Boolean); return !l.war && { title: `Squeeze ${esc(l.name)} for a slot at ${esc(a.demand)}?`, text: `You undercut them until they hand it over, sell it, or 90 days pass. They may well sit it out, and they’ll remember.${ids.length ? ` You hit ${ids.map(r => `${code(r.a)}–${code(r.b)}`).join(', ')}${l.shared ? ', and every route you share' : ''}.` : ''}${l.deals.length ? ' It also breaks your deals with them, so every airline trusts you 25 points less.' : ''}`, rows: [['Costs them about', `${usd(a.them)} a day`], ['Costs you about', `${usd(a.you)} a day`]], go: 'Squeeze them', red: true, args: { on: a.on, demand: a.demand } }; },
+  ask_slot: a => ({ title: `Offer ${esc(S.airlines[a.from].name)} ${usd(a.pay)} for a slot at ${esc(a.airport)}?`, text: 'You pay only if they say yes. Then you have 60 days to open a route there.', rows: [['Your cash', exact(S.self.cash)]], go: 'Send offer', args: a }),
+  sell_slot: a => ({ title: `Offer them your slot at ${esc(a.airport)} for ${usd(a.pay)}?`, text: 'If they pay, your least profitable route there closes, and the fare war ends.', go: 'Send offer', args: a }),
+  price_slot: a => { const q = S.slot_asks.find(q => q.id === a.ask); return q && { title: `Ask for ${usd(a.pay)}?`, text: 'It’s your final price. They take it or leave it.', go: 'Send', args: a }; },
+  answer_slot: a => { const q = S.slot_asks.find(q => q.id === a.ask); return q && (q.selling ? { title: `Sell your slot at ${code(q.airport)}?`, text: q.route ? `You close ${ends(q.route).map(code).join(' → ')}. Its planes are parked, still yours.` : 'You aren’t using it.', income: q.pay, go: 'Sell it', red: true } : { title: `Buy a slot at ${code(q.airport)}?`, text: 'You have 60 days to open a route there.', cost: q.pay, go: 'Buy it' }); },
+  concede: a => { const l = S.airlines[a.to], w = S.wars.find(w => w[0] === a.to && w[1] === S.me && w[3] !== null), mine = S.wars.find(w => w[1] === a.to && w[0] === S.me && w[3] !== null); return l.war && w ? { title: `Hand over your slot at ${code(w[3])}?`, text: 'Your least profitable route there closes, and the war ends with a 90-day truce. You get nothing for it.', go: 'Hand it over', red: true } : l.war && mine && !l.shared ? { title: 'Call off the squeeze?', text: 'It ends with a 90-day truce. You lose nothing more.', go: 'Call it off' } : l.war && { title: `Surrender to ${esc(l.name)}?`, text: 'The war ends with a 90-day truce, and you close the busiest route you share with them.', go: 'Surrender', red: true }; },
   propose: a => ({ title: `Offer to pay ${usd(a.pay)} a day?`, text: `If ${esc(S.airlines[a.to].name)} say yes, you pay this every day until the deal ends.`, go: 'Send offer' }),
   counter: a => ({ title: `Offer to pay ${usd(-a.pay)} a day?`, text: 'If they say yes, you pay this every day until the deal ends.', go: 'Send offer' }),
   respond: a => { const o = S.offers.find(o => o.id === a.offer); return o && { title: `Pay ${esc(S.airlines[o.with].name)} ${usd(-o.pay)} a day?`, text: `For ${o.term} days, in return for this ${DEALS[o.deal]}.`, go: 'Accept' }; },
@@ -1091,10 +1098,11 @@ const CONFIRM = {
   begin: () => ({ title: 'End the current game?', text: 'Everyone’s progress in it is lost.', go: 'Start new game', red: true }),
 };
 /** Some actions only need asking about when they cost you something. */
-const FREE = { propose: a => !(a.pay > 0), counter: a => !(a.pay < 0), respond: a => !a.accept || !(S.offers.find(o => o.id === a.offer)?.pay < 0), begin: () => !L || L.fresh };
+const FREE = { answer_slot: a => !a.accept, propose: a => !(a.pay > 0), counter: a => !(a.pay < 0), respond: a => !a.accept || !(S.offers.find(o => o.id === a.offer)?.pay < 0), begin: () => !L || L.fresh };
 let asking = null;
 function ask(act, args) {
   if (act === 'launch') { const k = quote.kinds.find(k => k.kind === sel.kind); args = { a: sel.a, b: sel.b, cargo: sel.cargo, kind: sel.kind, fare: sel.fare, service: sel.service, price: k.price, fee: quote.fee || 0, ticket: quote.fare * sel.fare }; }
+  if (args.box) { const pay = dollars($(args.box).value); if (!pay) { toast('Type a price, like 12 or 500k', true); return $(args.box).focus(); } const { box: _, ...rest } = args; args = { ...rest, pay }; }
   if (args.typed) { const amount = dollars($('amount').value); if (!amount) { toast('Type an amount, like 25 or 500k', true); return $('amount').focus(); } args = { amount }; }
   asking = { act, args, at: performance.now() }; pressing = false; painted.confirm = null; confirmBox();
   if (asking) (asking.now.red ? $('confirm').querySelector('button') : $('confirm')).focus({ preventScroll: true });
@@ -1138,13 +1146,45 @@ function fitsHtml(p, r) {
   }).join('')) + `<p class="dim">Estimates of what this plane would add.${r ? ' Park it to see new routes too.' : ''}</p>` : r ? note('It earns most where it is. Park it to see new routes too.', 'ok') : '')
     + (dry.length ? note(dry.map(h => h.to === null ? `<b>${code(h.hub)}</b>: no route you can open is within its range.` : `<b>${code(h.hub)}</b>: nothing pays for this plane. Its best, ${code(h.to)}, would ${h.best < 0 ? `lose ${usd(-h.best)} a day` : 'barely break even'}.`).join('<br>'), 'info') : '');
 }
+/** A box to type a price in, with a button beside it. */
+const priced = (id, act, text, args, value = '') => `<div class="money offer"><input type="text" id="${id}" data-keep="1" inputmode="decimal" aria-label="Your price" placeholder="like 12 or 500k" value="${value}">${btn(act, text, { ...args, box: id }, 'green')}</div>`;
+const millions = v => `${+(v / 1e6).toFixed(1)}M`;
+/** Who has a slot at a full airport, and the ways to get one. */
+function slotsHtml(i, hub) {
+  const a = S.airports[i]; if (hub || a.held || a.used < a.slots) return '';
+  const h = holders?.airport === i ? holders : null, head = `<div class="row">${label('Get someone’s slot')}<a href="/wiki#/slots" target="airline-wiki">How it works</a></div>`; if (!h) return head + '<p class="dim">Asking around…</p>';
+  if (!h.owners.length) return '';
+  return head + (h.worth ? note(`A slot here is worth about <b>${usd(h.worth)}</b> to you, going by your best new route.`) : note('None of your hubs has a route here that would pay right now.', 'info'))
+    + [...h.owners].sort((x, y) => (x.price ?? 0) - (y.price ?? 0)).map(o => { const l = S.airlines[o.airline], z = o.squeeze, hurt = z.them > 1e3, ap = code(i);
+      const deal = o.talking ? '<p class="dim">You’re talking. Give them a few days.</p>' : o.sulking ? '<p class="dim">They said no. Ask again in a few weeks, or lean on them.</p>' : priced(`slot-${o.airline}`, 'ask_slot', 'Offer', { from: o.airline, airport: ap }, o.price ? millions(o.price) : '');
+      const push = o.squeezed !== null ? `<p class="bad">You’ve squeezed them for ${o.squeezed} days.</p>` : o.war ? '<p class="dim">You’re already in a fare war.</p>' : o.truce ? '<p class="dim">A truce is in force, so you can’t squeeze them.</p>'
+        : hurt ? btn('squeeze', `${icon('flame')} Squeeze them<small>costs them ${usd(z.them)} a day, you ${usd(z.you)}</small>`, { on: o.airline, demand: ap, them: z.them, you: z.you, routes: z.routes }, 'quiet full') : '<p class="dim">You can’t squeeze them yet. Fly to both ends of one of their routes first.</p>';
+      return box(`<div class="holder">${logo(l, 42)}<div><b>${esc(l.name)}</b><span class="dim">${o.price === null ? 'A player. Make them an offer' : `Would sell for about <b>${usd(o.price)}</b>`}</span></div></div>${o.why.length ? `<p class="dim">${o.why.map(esc).join('. ')}.</p>` : ''}${deal}${push}`); }).join('');
+}
+/** What your fare war with someone is about, and the ways out. */
+function warHtml(to) {
+  const w = S.wars.find(w => (w[0] === to && w[1] === S.me) || (w[1] === to && w[0] === S.me)); if (!w) return '';
+  const l = S.airlines[to], days = `${w[2]} day${w[2] === 1 ? '' : 's'}`;
+  if (w[3] === null) return note(`<b>Fare war.</b> Shared routes are stuck at rock-bottom fares. Whoever gives in leaves their best one. It ends by itself in ${days}.`, 'bad', 'flame') + btn('concede', 'Surrender', { to }, 'quiet');
+  const ap = code(w[3]);
+  if (w[0] === S.me) return note(`<b>You’re squeezing them for a slot at ${ap}.</b> They can give in, sell, or sit it out for ${days}. Then it’s over and you get nothing.`, 'bad', 'flame') + btn('concede', 'Call it off', { to }, 'quiet');
+  return note(`<b>They want your slot at ${ap}.</b> You don’t have to give it up. If you hold out for ${days}, they get nothing.`, 'bad', 'flame')
+    + box(`<h3>Or sell it to them</h3><p>Name your price. If they pay, the fare war ends too.</p>${priced('sell-slot', 'sell_slot', 'Offer it', { to, airport: ap })}`) + btn('concede', `Hand over the slot at ${ap}`, { to }, 'quiet');
+}
+/** Letters about slots, waiting for your answer. */
+const slotMail = () => S.slot_asks.filter(a => a.yours).map(a => { const l = S.airlines[a.with], ap = code(a.airport), r = a.route;
+  const say = a.selling ? `offers <b>${usd(a.pay)}</b> for your slot at ${ap}.` : `will sell you a slot at ${ap} for <b>${usd(a.pay)}</b>${a.peace ? ', and peace' : ''}.`;
+  const sub = a.selling ? r ? `You’d close ${ends(r).map(code).join(' → ')}, which makes ${gain(r.profit)} a day` : 'You aren’t using it' : 'You’d have 60 days to use it';
+  return `<div class="mail">${logo(l)}<p><b>${esc(l.name)}</b> ${say}<br><span class="dim">${sub}. ${a.left} days to answer</span></p>${a.last ? '' : priced(`ask-${a.id}`, 'price_slot', 'Ask for', { ask: a.id })}<div class="acts">${btn('answer_slot', a.selling ? 'Sell it' : 'Buy it', { ask: a.id, accept: true }, 'blue')}${btn('answer_slot', 'No', { ask: a.id, accept: false })}</div></div>`; }).join('');
 const page = type => a => select(sel?.type === type && ROOTS.includes(type) ? null : { type, ...a });
 const ACTIONS = {
   shut: () => select(null), back: goBack,
   read_paper: a => openPaper(a.no), shut_paper: closePaper, skip_paper: () => { readPaper = S.paper.no; update(); }, from_paper: a => { closePaper(); if (a.i === S.me) page('company')({}); else select({ type: 'airline', i: a.i }); },
   routes: () => page('routes')({}), fleet: page('fleet'), company: a => a?.tab ? select({ type: 'company', tab: a.tab }) : page('company')({}), rivals: page('rivals'), more: page('more'),
   airline: a => select({ type: 'airline', i: a.i }), airport: a => select({ type: 'airport', i: a.i }), route: a => select({ type: 'route', id: a.id }), plane: a => select({ type: 'plane', id: a.id }), model: a => select({ type: 'model', kind: a.kind }),
+  wiki: a => window.open(`/wiki${a?.to ? `#/${a.to}` : ''}`, 'airline-wiki'),
   ideas: page('ideas'), career: page('career'), challenges: page('challenges'), contracts: page('contracts'), hubs: page('hubs'), research_page: page('research_page'), news: page('news'), settings: page('settings'),
+  squeeze: a => cmd('declare_war', a),
   see_deal: a => openDeal({ offer: a.id }), shut_deal: () => { closeDeal(); render(); }, ignore: a => { ignored.add(a.id); closeDeal(); update(); },
   draft: async a => { const d = await get(`/api/deal?with=${a.with}&deal=${a.deal}`); if (d && S) openDeal({ draft: { ...d, draft: true } }); },
   tweak: a => { Object.assign(sel, a); render(); if (a.race) refresh(); },

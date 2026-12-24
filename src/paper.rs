@@ -172,6 +172,7 @@ impl Game {
                 "hub" if t.contains("world-class") => add(36.0, format!("{} {town} hub goes world-class", of(a)), "Marble floors, a piano, and somewhere to charge your phone.".into(), "hub"),
                 "deal" if t.contains(" sign ") => add(30.0, if t.contains("codeshare") { format!("{a} and {other} share a bed. And a code") } else { format!("{a} and {other} agree to stay out of each other’s way") },
                     if t.contains("codeshare") { "The two will fill each other’s empty seats. Your luggage may now be lost by either.".into() } else { "Each has promised to leave some routes and hubs alone. Rivals call it cosy. Regulators were at lunch.".into() }, "link"),
+                "slot" => add(38.0, [format!("{a} sells its spot at {town}"), format!("{other} buys its way into {town}")][pick(2)].clone(), format!("{t} Somewhere, a route map just got redrawn."), "gavel"),
                 _ => {}
             }
         }

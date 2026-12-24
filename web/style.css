@@ -12,7 +12,7 @@ button,input,select { font:inherit; color:inherit; }
 button { cursor:pointer; border:0; background:none; padding:0; text-align:inherit; }
 button:disabled { cursor:not-allowed; }
 :focus-visible { outline:3px solid var(--blue); outline-offset:2px; }
-b,strong { font-weight:750; } h1,h2,h3,p { margin:0; }
+a { color:var(--blue); font-weight:650; } b,strong { font-weight:750; } h1,h2,h3,p { margin:0; }
 .good { color:var(--good); } .bad { color:var(--bad); } .dim { color:var(--dim); } .gold { color:#8f6200; }
 .ico { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:2.1; stroke-linecap:round; stroke-linejoin:round; flex:none; }
 .tail,.side { display:block; flex:none; }
@@ -143,3 +143,7 @@ body:has(#paper:not([hidden])) #toasts { display:none; }
   #modal.soft { padding-bottom:90px; } .shelf { grid-template-columns:1fr; } .shelf > :last-child { display:none; } .seg button { font-size:13px; } .shop > .seg button { flex:1 1 auto; font-size:11.5px; padding:5px 4px; } .shelf .photo { width:72px !important; height:46px !important; } .shelf .photo .side { width:68px; height:21px; } #toasts { width:92vw; top:240px; } .rv:not(.slim) { grid-template-columns:20px 38px minmax(0,1fr) 46px 74px; gap:0 8px; } .rv .logo { width:38px; height:38px; }
 }
 @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
+
+/* Slot bargaining */
+.money.offer { margin-top:8px; } .money.offer input { flex:1; min-width:0; text-align:left; } .money.offer .btn { flex:none; } .mail .offer { grid-column:1/3; margin:0; }
+.holder { display:flex; gap:11px; align-items:center; } .holder span { display:block; }

@@ -3,6 +3,7 @@
 use crate::deals::*;
 use crate::growth::*;
 use crate::sim::*;
+use crate::slots::round_price;
 use crate::world::*;
 
 pub fn run(g: &mut Game) {
@@ -36,6 +37,7 @@ fn think(g: &mut Game, i: usize) {
     wars(g, i);
     diplomacy(g, i);
     auctions(g, i);
+    slots(g, i);
     invest(g, i);
     for _ in 0..if g.day() < 40 { 2 } else { 1 } { if !expand(g, i) { break; } }
 
@@ -121,18 +123,24 @@ fn wars(g: &mut Game, i: usize) {
     for w in g.wars.clone() {
         if w.a != i && w.b != i { continue; }
         let foe = if w.a == i { w.b } else { w.a };
-        let started = w.ends - 90;
+        let started = w.ends.saturating_sub(WAR_DAYS);
         let hurting = g.airlines[i].cash < 6e6 && g.airlines[i].net < 0.0;
         if day > started + 20 && (hurting || g.rand() < 0.03 * (1.0 - g.airlines[i].aggression)) {
             let _ = g.apply(i, Command::Concede { to: foe });
             say(g, i, &["Fine. Have it. I never liked that route.", "Enjoy it while it lasts.", "This isn't over."]);
+            continue;
+        }
+        // They want a slot. Sell it before it costs more than it's worth.
+        if let Some(ap) = w.demand.filter(|_| w.b == i && day > started + 15) && !g.slot_asks.iter().any(|a| a.owner == i && a.buyer == foe) && !g.sulking(foe, i, ap) && g.rand() < 0.3
+            && let Some((price, _)) = g.slot_price(i, foe, ap) && g.apply(i, Command::SellSlot { to: foe, airport: AIRPORTS[ap].code.into(), pay: price }).is_ok() {
+            say(g, i, &["Enough. Here's our price. Then leave us alone.", "You can have it. You can't have it free."]);
         }
     }
     let busy = g.wars.iter().any(|w| w.a == i || w.b == i);
     if busy || day < 90 || g.airlines[i].cash < 20e6 { return; }
     for foe in 0..g.airlines.len() {
         if foe == i || g.airlines[i].relation[foe] > -30.0 || g.shared_pairs(i, foe).is_empty() { continue; }
-        if g.rand() < 0.12 * g.airlines[i].aggression && g.apply(i, Command::DeclareWar { on: foe }).is_ok() {
+        if g.rand() < 0.12 * g.airlines[i].aggression && g.apply(i, Command::DeclareWar { on: foe, demand: None }).is_ok() {
             say(g, i, &["You had this coming.", "I can lose money longer than you can.", "Let's see who blinks."]);
             return;
         }
@@ -268,4 +276,66 @@ fn expand(g: &mut Game, i: usize) -> bool {
         if g.apply(i, Command::Borrow { amount: short }).is_err() { return false; }
     }
     g.apply(i, cmd).is_ok()
+}
+
+/// Answer people who want our slots, and go after the ones we want.
+fn slots(g: &mut Game, i: usize) {
+    for a in g.slot_asks.iter().filter(|a| a.turn == i).cloned().collect::<Vec<_>>() {
+        if a.buyer == i {
+            // They named a price. Is it worth it?
+            let worth = g.slot_worth(&g.lookup(), i, a.airport);
+            let yes = a.pay < worth && a.pay < g.airlines[i].cash * 0.6 && g.apply(i, Command::AnswerSlot { ask: a.id, accept: true }).is_ok();
+            if !yes { let _ = g.apply(i, Command::AnswerSlot { ask: a.id, accept: false }); }
+            continue;
+        }
+        let Some((price, _)) = g.slot_price(i, a.buyer, a.airport) else { let _ = g.apply(i, Command::AnswerSlot { ask: a.id, accept: false }); continue };
+        if a.pay >= price && g.apply(i, Command::AnswerSlot { ask: a.id, accept: true }).is_ok() { continue; }
+        // Close enough to talk, and there's more to be had.
+        if a.pay >= price * 0.35 && g.apply(i, Command::PriceSlot { ask: a.id, pay: round_price(price * 1.1) }).is_ok() {
+            say(g, i, &["You're in the right building. Wrong floor.", "That's a start. Here's a real number.", "We'd need rather more than that."]);
+            continue;
+        }
+        let _ = g.apply(i, Command::AnswerSlot { ask: a.id, accept: false });
+        say(g, i, &["That slot isn't for sale. Not at that price.", "Is that a price or a tip?", "We like it here, thanks."]);
+    }
+
+    let (day, cash, bold) = (g.day(), g.airlines[i].cash, g.airlines[i].aggression);
+    if day < 60 || cash < 15e6 || g.slot_asks.iter().any(|a| a.buyer == i) { return; }
+
+    // Refused? The bold ones reach for a hammer.
+    let busy = g.wars.iter().any(|w| w.a == i || w.b == i);
+    if !busy && cash > 25e6 && g.airlines[i].called.is_none() {
+        for r in g.refusals.iter().filter(|r| r.buyer == i).cloned().collect::<Vec<_>>() {
+            if !can_squeeze(g, i, r.owner) || g.spare_slot(r.owner, r.airport).is_none() { continue; }
+            let (them, us, _) = g.squeeze_cost(i, r.owner);
+            if them < 15e3 || us > them || us * 60.0 > cash * 0.5 { continue; }
+            if g.rand() < 0.9 * bold && g.apply(i, Command::DeclareWar { on: r.owner, demand: Some(AIRPORTS[r.airport].code.into()) }).is_ok() {
+                say(g, i, &["We asked nicely.", "You should have taken the money.", "The slot, or your fares. Pick one."]);
+                return;
+            }
+        }
+    }
+
+    // Somewhere full that we'd like to fly to.
+    if g.rand() > 0.3 { return; }
+    let look = g.lookup();
+    let full: Vec<usize> = (0..AIRPORTS.len()).filter(|&ap| g.used_slots(ap) >= g.slots[ap] && !g.auctions.iter().any(|a| a.airport == ap)).collect();
+    if full.is_empty() { return; }
+    let ap = full[g.pick(full.len())];
+    let worth = g.slot_worth(&look, i, ap).min(cash * 0.5);
+    let mut owners: Vec<(f64, usize)> = (0..g.airlines.len()).filter(|&o| o != i && !g.sulking(i, o, ap)).filter_map(|o| g.slot_price(o, i, ap).map(|p| (p.0, o))).collect();
+    owners.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+    // Bold airlines pick on someone they could hurt, and open low.
+    let victim = if bold > 0.45 { owners.iter().copied().find(|o| can_squeeze(g, i, o.1) && { let (them, us, _) = g.squeeze_cost(i, o.1); them > 40e3 && us < them }) } else { None };
+    if let Some((price, owner)) = victim.or(owners.first().copied()) && price * 0.6 < worth {
+        let pay = round_price((price * if victim.is_some() { 0.3 + 0.3 * g.rand() } else { 0.95 - 0.35 * bold }).min(worth));
+        let _ = g.apply(i, Command::AskSlot { from: owner, airport: AIRPORTS[ap].code.into(), pay });
+    }
+}
+
+/// Nobody turns on a partner, unless they're the sort who would.
+fn can_squeeze(g: &Game, i: usize, on: usize) -> bool {
+    let me = &g.airlines[i];
+    let tied = g.has_pact(i, on, Deal::Codeshare) || g.has_pact(i, on, Deal::NonCompete) && me.loyalty > 0.5;
+    !tied && !g.truce(i, on) && !g.wars.iter().any(|w| w.b == on || w.a == i || w.b == i) && me.relation[on] < 40.0
 }

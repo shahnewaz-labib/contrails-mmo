@@ -3,6 +3,7 @@
 //! Same seed + same commands = same game.
 use crate::deals::*;
 use crate::growth::*;
+use crate::slots::*;
 use crate::world::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -11,9 +12,27 @@ use std::collections::BTreeMap;
 pub const STEPS_PER_DAY: u32 = 8;
 pub const GAME_DAYS: u32 = 1095;
 pub const OUTSIDE: f64 = 0.55; // pull of "not flying" on each city pair
-const WAR_FARE: f64 = 0.65;
-const HEAT_SHARE: f64 = 0.5;
-const BAN: f64 = -60.0;
+pub const WAR_FARE: f64 = 0.65;
+pub const HEAT_SHARE: f64 = 0.5;
+/// A country expects its own airline to be big.
+pub const HOME_SHARE: f64 = 0.75;
+pub const BAN: f64 = -60.0;
+/// Lobbying: price, opinion gained, monopoly heat lost, days between calls.
+pub const LOBBY: (f64, f64, f64, u32) = (2e6, 14.0, 12.0, 30);
+/// Days from order to delivery, for a truce, to use a slot you got, and for an auction.
+pub const DELIVERY: u32 = 6;
+pub const TRUCE: u32 = 90;
+pub const HOLD: u32 = 60;
+pub const BIDDING: u32 = 8;
+/// Trust lost by breaking a deal early.
+pub const BETRAYAL: f64 = 25.0;
+/// Share of its upkeep a plane costs while it isn't flying.
+pub const IDLE: f64 = 0.4;
+/// Days of route profit counted in an airline's value.
+pub const WORTH_DAYS: f64 = 180.0;
+/// How much more people fly each year.
+pub const GROWTH: f64 = 0.15;
+pub const START_CASH: f64 = 40e6;
 /// Ground handling per passenger.
 pub const HANDLING: f64 = 9.0;
 
@@ -32,8 +51,8 @@ impl Deal {
 pub enum Upkeep { Lean, Standard, Premium }
 
 impl Upkeep {
-    fn cost(self) -> f64 { match self { Upkeep::Lean => 0.7, Upkeep::Standard => 1.0, Upkeep::Premium => 1.25 } }
-    fn target(self) -> f64 { match self { Upkeep::Lean => 20.0, Upkeep::Standard => 72.0, Upkeep::Premium => 92.0 } }
+    pub fn cost(self) -> f64 { match self { Upkeep::Lean => 0.7, Upkeep::Standard => 1.0, Upkeep::Premium => 1.25 } }
+    pub fn target(self) -> f64 { match self { Upkeep::Lean => 20.0, Upkeep::Standard => 72.0, Upkeep::Premium => 92.0 } }
 }
 
 /// The whole player API.
@@ -72,9 +91,17 @@ pub enum Command {
     Counter { offer: u32, pay: f64, #[serde(default)] free: bool },
     Respond { offer: u32, accept: bool },
     BreakDeal { with: usize, deal: Deal },
-    DeclareWar { on: usize },
+    /// Start a fare war. With `demand`, an airport code, it ends when they give you a slot there.
+    DeclareWar { on: usize, #[serde(default)] demand: Option<String> },
     Concede { to: usize },
     Bid { airport: String, amount: f64 },
+    /// Offer an airline money for one of its slots.
+    AskSlot { from: usize, airport: String, pay: f64 },
+    /// Offer one of your own slots to someone.
+    SellSlot { to: usize, airport: String, pay: f64 },
+    /// Name your price for a slot somebody wants.
+    PriceSlot { ask: u32, pay: f64 },
+    AnswerSlot { ask: u32, accept: bool },
     Lobby { country: usize },
     /// Answer the current dilemma card: option 0 or 1.
     Choose { option: usize },
@@ -240,7 +267,14 @@ impl Pact {
 pub struct Snub { pub from: usize, pub to: usize, pub deal: Deal, pub until: u32 }
 
 #[derive(Serialize, Deserialize, Clone)]
-pub struct War { pub a: usize, pub b: usize, pub ends: u32 }
+pub struct War { pub a: usize, pub b: usize, pub ends: u32,
+    /// The airport where `a` wants `b` to give up a slot. Surrendering means handing it over.
+    #[serde(default)] pub demand: Option<usize>,
+    /// `b`'s routes that `a` undercuts with cheap connections through its own hub.
+    #[serde(default)] pub hit: Vec<u32>,
+}
+/// Longest a fare war lasts.
+pub const WAR_DAYS: u32 = 90;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Offer { pub id: u32, pub from: usize, pub to: usize, pub deal: Deal, pub expires: u32,
@@ -287,6 +321,8 @@ pub struct Game {
     #[serde(default)] pub snubs: Vec<Snub>,
     pub auctions: Vec<Auction>,
     pub held: Vec<Held>,
+    #[serde(default)] pub slot_asks: Vec<SlotAsk>,
+    #[serde(default)] pub refusals: Vec<Refusal>,
     pub slots: Vec<u32>,
     /// Day each airport reopens.
     pub closed: Vec<u32>,
@@ -305,8 +341,11 @@ pub struct Game {
 
 type Res<T = ()> = Result<T, String>;
 
+/// Slots a new game starts with. The airports everyone wants are the tightest.
+pub fn scarce(slots: u32) -> u32 { (slots as f64 * if slots >= 10 { 0.4 } else if slots >= 7 { 0.5 } else { 0.7 }).round().max(2.0) as u32 }
+
 /// Head office cost a day. It grows faster than the network: big airlines are clumsy.
-fn office(size: f64) -> f64 { 3e3 * size + 2.8e3 * size * size }
+pub fn office(size: f64) -> f64 { 3e3 * size + 2.8e3 * size * size }
 /// How much of a full route this is to run. Small planes on short hops count for a fraction.
 fn share(work: f64) -> f64 { (work / 0.5).min(1.0).powf(1.5) }
 
@@ -320,6 +359,8 @@ pub struct Lookup {
     pairs: BTreeMap<(usize, usize), Vec<usize>>,
     codeshare: Vec<bool>,
     war: Vec<bool>,
+    /// Routes undercut in a squeeze.
+    hit: Vec<u32>,
     /// Planes on each route, in fleet order.
     on_route: BTreeMap<u32, Vec<usize>>,
     used: Vec<u32>,
@@ -337,7 +378,10 @@ impl Lookup {
     pub fn routes_of(&self, who: usize) -> &[usize] { &self.mine[who] }
 }
 
-fn fare_pull(fare: f64) -> f64 { (-2.6 * (fare - 1.0)).exp() }
+/// Chance a day that something goes wrong on a plane in this condition.
+pub fn risk(cond: f64) -> f64 { 0.00003 + 0.0025 * ((60.0 - cond).max(0.0) / 60.0).powi(2) }
+/// How much more or less a fare draws than the standard one.
+pub fn fare_pull(fare: f64) -> f64 { (-2.6 * (fare - 1.0)).exp() }
 
 pub fn money(v: f64) -> String {
     let s = if v < 0.0 { "-" } else { "" };
@@ -345,6 +389,29 @@ pub fn money(v: f64) -> String {
     if v >= 1e9 { format!("{s}${:.2}B", v / 1e9) }
     else if v >= 1e6 { format!("{s}${:.1}M", v / 1e6) }
     else { format!("{s}${:.0}K", v / 1e3) }
+}
+
+pub const DILEMMAS: usize = 8;
+/// A dilemma card: title, story, the two options and what they do.
+pub fn dilemma(id: usize, pair: &str, land: &str, foe: &str) -> (&'static str, String, [&'static str; 2], [&'static str; 2]) {
+    match id {
+        0 => ("The mechanic's call", format!("Your chief mechanic wants a plane on {pair} grounded for a week. Every seat is sold for the holiday weekend."),
+            ["Ground it", "Fly it"], ["Lose a week of flights, +3 reputation", "+$600k, but the plane gets much worse"]),
+        1 => ("Crew room revolt", "Your cabin crews want a raise, and they've already printed the placards.".into(),
+            ["Pay up", "Call their bluff"], ["-$2.0M, +5 reputation", "Half the time they walk: -12 reputation"]),
+        2 => ("The minister's nephew", format!("A minister in {land} has a nephew who would make a wonderful regional director. He has never had a job."),
+            ["Hire him", "Decline politely"], ["+15 opinion there, -5 reputation", "-12 opinion there"]),
+        3 => ("A brown envelope", format!("Someone left {foe}'s internal safety audit on your desk. It's ugly."),
+            ["Leak it to the press", "Send it back"], ["Their reputation -14. They'll know. -5 trust", "They owe you: relations +25"]),
+        4 => ("Cheap fuel, no questions", "A trader offers 60 days of fuel at 35% off for $2.5M up front. Cash. Tonight.".into(),
+            ["Take the deal", "Walk away"], ["60% it's real, 40% he vanishes", "He sells it to a rival instead"]),
+        5 => ("Stranded workers", format!("A labour agency collapsed, stranding hundreds of workers in {land}. They're asking you to fly them home."),
+            ["Fly them free", "Full fare"], ["-$1.5M, +8 reputation, +10 opinion there", "+$1.0M, -8 reputation"]),
+        6 => ("It's on video", format!("A passenger was hauled off your {pair} flight. Eleven million views and climbing."),
+            ["Apologise and pay", "Deny everything"], ["-$1.0M, -2 reputation", "Half the time it blows up: -14 reputation"]),
+        _ => ("Presidential charter", format!("The government of {land} needs a plane. Yours. For ten days. For free."),
+            ["Roll out the carpet", "It's in maintenance"], ["Lose a plane for 10 days, +18 opinion there", "-10 opinion there"]),
+    }
 }
 
 impl Game {
@@ -358,7 +425,7 @@ impl Game {
             opinion[AIRPORTS[home].country] = 40.0;
             Airline {
                 name: c.name.into(), color: c.color.into(), home, ai: i > 0,
-                aggression: 0.5, loyalty: 0.5, cash: 40e6, debt: 0.0, rep: 55.0, trust: 60.0,
+                aggression: 0.5, loyalty: 0.5, cash: START_CASH, debt: 0.0, rep: 55.0, trust: 60.0,
                 upkeep: Upkeep::Standard, opinion, heat: vec![0.0; COUNTRIES.len()], relation: vec![0.0; SEATS],
                 net: 0.0, red_days: 0, called: None, frozen: 0, busts: 0, card: None, next_card: 18 + 5 * i as u32,
                 lobby_ready: vec![0; COUNTRIES.len()], cheap_fuel_until: 0, think_at: 2 + i as u32,
@@ -369,7 +436,7 @@ impl Game {
         let mut g = Game {
             seed, rng: seed ^ 0x9E37_79B9_7F4A_7C15, steps: 0, next_id: 1, airlines,
             planes: vec![], routes: vec![], pacts: vec![], wars: vec![], truces: vec![], offers: vec![], snubs: vec![],
-            auctions: vec![], held: vec![], slots: AIRPORTS.iter().map(|a| a.slots).collect(),
+            auctions: vec![], held: vec![], slot_asks: vec![], refusals: vec![], slots: AIRPORTS.iter().map(|a| scarce(a.slots)).collect(),
             closed: vec![0; AIRPORTS.len()], festive: vec![0; AIRPORTS.len()], fuel: 1.0,
             news: vec![], log: vec![], handovers: vec![], finished: false, desk: vec![], papers: vec![],
         };
@@ -483,7 +550,7 @@ impl Game {
 
     pub fn lookup(&self) -> Lookup {
         let (n, places) = (self.airlines.len(), AIRPORTS.len());
-        let mut x = Lookup { n, touch: vec![0; n * places], pairs: BTreeMap::new(), codeshare: vec![false; n * n], war: vec![false; n * n], on_route: BTreeMap::new(), used: vec![0; places], mine: vec![vec![]; n], idle: vec![] };
+        let mut x = Lookup { n, touch: vec![0; n * places], pairs: BTreeMap::new(), codeshare: vec![false; n * n], war: vec![false; n * n], hit: vec![], on_route: BTreeMap::new(), used: vec![0; places], mine: vec![vec![]; n], idle: vec![] };
         for (i, r) in self.routes.iter().enumerate() {
             x.touch[r.airline * places + r.a] += 1;
             if r.b != r.a { x.touch[r.airline * places + r.b] += 1; }
@@ -494,7 +561,7 @@ impl Game {
         for h in &self.held { x.used[h.airport] += 1; }
         for a in &self.auctions { x.used[a.airport] += 1; }
         for p in self.pacts.iter().filter(|p| p.deal == Deal::Codeshare) { x.codeshare[p.a * n + p.b] = true; x.codeshare[p.b * n + p.a] = true; }
-        for w in &self.wars { x.war[w.a * n + w.b] = true; x.war[w.b * n + w.a] = true; }
+        for w in &self.wars { x.war[w.a * n + w.b] = true; x.war[w.b * n + w.a] = true; x.hit.extend(&w.hit); }
         for (k, p) in self.planes.iter().enumerate() {
             match p.route { Some(id) => x.on_route.entry(id).or_default().push(k), None => x.idle.push(k) }
         }
@@ -543,7 +610,7 @@ impl Game {
         let a = &self.airlines[who];
         a.cash - a.debt
             + self.planes.iter().filter(|p| p.airline == who).map(Self::resale).sum::<f64>()
-            + self.routes.iter().filter(|r| r.airline == who).map(|r| r.profit.max(0.0) * 180.0).sum::<f64>()
+            + self.routes.iter().filter(|r| r.airline == who).map(|r| r.profit.max(0.0) * WORTH_DAYS).sum::<f64>()
     }
 
     // ---- economy ----------------------------------------------------------
@@ -554,7 +621,7 @@ impl Game {
         let d = self.day();
         if self.closed[a] > d || self.closed[b] > d { return 0.0; }
         let fest = if self.festive[a] > d || self.festive[b] > d { 1.6 } else { 1.0 };
-        (if cargo { freight(a, b) } else { demand(a, b) }) * fest * (1.0 + 0.15 * d as f64 / 365.0)
+        (if cargo { freight(a, b) } else { demand(a, b) }) * fest * (1.0 + GROWTH * d as f64 / 365.0)
     }
 
     /// How strongly an airline attracts passengers on a city pair, per root trip at the standard fare.
@@ -579,7 +646,7 @@ impl Game {
 
     pub fn fare_now(&self, x: &Lookup, r: &Route) -> f64 {
         let war = x.on_pair(r.a, r.b).iter().map(|&i| &self.routes[i]).any(|s| s.rivals(r) && x.war[s.airline * x.n + r.airline]);
-        if war { r.fare.min(WAR_FARE) } else { r.fare }
+        if war || x.hit.contains(&r.id) { r.fare.min(WAR_FARE) } else { r.fare }
     }
 
     pub fn fuel_for(&self, who: usize) -> f64 {
@@ -670,7 +737,7 @@ impl Game {
         // (plane, route, seats, trips) for everything in the air.
         let mut flying = vec![];
         for (k, p) in self.planes.iter().enumerate() {
-            let idle = p.kind.spec().upkeep * 0.4;
+            let idle = p.kind.spec().upkeep * IDLE;
             match p.route.and_then(|id| index.get(&id)) {
                 Some(&i) if p.ready <= day => {
                     let r = &self.routes[i];
@@ -741,6 +808,7 @@ impl Game {
             self.planes[k].earned += profits[i] * s / seats[i] * dt;
         }
         for p in &self.pacts { income[p.a] -= p.pay; income[p.b] += p.pay; }
+        for w in self.wars.iter().filter(|w| !w.hit.is_empty()) { income[w.a] -= DUMP * w.hit.iter().map(|&id| self.undercut(id)).sum::<f64>(); }
         let limits: Vec<f64> = (0..self.airlines.len()).map(|i| if self.airlines[i].debt > 0.0 { self.limit(i) } else { 1.0 }).collect();
         for (i, a) in self.airlines.iter_mut().enumerate() {
             let net = income[i] - a.debt * crate::bank::rate(a.debt, limits[i]) / 365.0;
@@ -806,6 +874,7 @@ impl Game {
         self.truces.retain(|t| t.ends > day);
         self.expire_deals();
         self.held.retain(|h| h.expires > day);
+        self.expire_slots();
         self.close_auctions();
         self.grow();
         self.world_events();
@@ -830,7 +899,7 @@ impl Game {
             let target = self.airlines[self.planes[i].airline].upkeep.target();
             self.planes[i].cond += (target - self.planes[i].cond) * 0.006;
             if self.planes[i].route.is_none() || self.planes[i].ready > day { continue; }
-            let risk = 0.00003 + 0.0025 * ((60.0 - self.planes[i].cond).max(0.0) / 60.0).powi(2);
+            let risk = risk(self.planes[i].cond);
             if self.rand() >= risk { continue; }
             let p = self.planes[i].clone();
             let Some(r) = self.routes.iter().find(|r| Some(r.id) == p.route).cloned() else { continue };
@@ -873,8 +942,7 @@ impl Game {
             for c in 0..n {
                 let share = if total[c] > 0.0 { mine[i][c] / total[c] } else { 0.0 };
                 let a = &mut self.airlines[i];
-                // A country expects its own airline to be big.
-                let limit = if c == home { 0.75 } else { HEAT_SHARE };
+                let limit = if c == home { HOME_SHARE } else { HEAT_SHARE };
                 // Good service slowly wins a country over; neglect fades to neutral.
                 let goal = if c == home { 30.0 } else { 0.0 } + if a.done.contains(&11) { 12.0 } else { 0.0 } + if share > 0.0 { (a.rep - 45.0) * 0.8 } else { 0.0 };
                 a.opinion[c] += (goal - a.opinion[c]) * 0.008;
@@ -904,9 +972,11 @@ impl Game {
     }
 
     /// Close a route. Planes go idle; a slot freed at a full airport is auctioned.
-    pub fn drop_route(&mut self, id: u32) {
+    pub fn drop_route(&mut self, id: u32) { self.drop_route_keeping(id, None); }
+    /// The same, but the slot at `keep` isn't auctioned: it's going to someone.
+    pub fn drop_route_keeping(&mut self, id: u32, keep: Option<usize>) {
         let Some(k) = self.routes.iter().position(|r| r.id == id) else { return };
-        let full: Vec<usize> = [self.routes[k].a, self.routes[k].b].into_iter().filter(|&ap| self.hub(self.routes[k].airline, ap).is_none() && self.used_slots(ap) >= self.slots[ap]).collect();
+        let full: Vec<usize> = [self.routes[k].a, self.routes[k].b].into_iter().filter(|&ap| keep != Some(ap) && self.hub(self.routes[k].airline, ap).is_none() && self.used_slots(ap) >= self.slots[ap]).collect();
         self.routes.remove(k);
         for p in &mut self.planes { if p.route == Some(id) { p.route = None; } }
         for ap in full { self.open_auction(ap); }
@@ -914,9 +984,9 @@ impl Game {
 
     fn open_auction(&mut self, ap: usize) {
         if self.auctions.iter().any(|a| a.airport == ap) { return; }
-        let ends = self.day() + 8;
+        let ends = self.day() + BIDDING;
         self.auctions.push(Auction { airport: ap, bid: AIRPORTS[ap].size * 250e3, leader: None, ends });
-        self.post("auction", None, format!("A slot opens at packed {}. Bidding closes in 8 days.", AIRPORTS[ap].code));
+        self.post("auction", None, format!("A slot opens at packed {}. Bidding closes in {BIDDING} days.", AIRPORTS[ap].code));
     }
 
     fn close_auctions(&mut self) {
@@ -924,7 +994,7 @@ impl Game {
         for a in self.auctions.clone().into_iter().filter(|a| a.ends <= day) {
             if let Some(w) = a.leader {
                 // The bid was paid when it was placed.
-                self.held.push(Held { airport: a.airport, airline: w, expires: day + 60 });
+                self.held.push(Held { airport: a.airport, airline: w, expires: day + HOLD });
                 let t = format!("{} wins the {} slot for {}.", self.airlines[w].name, AIRPORTS[a.airport].code, money(a.bid));
                 self.post("auction", Some(w), t);
             }
@@ -991,25 +1061,8 @@ impl Game {
             let mut rival = self.pick(self.airlines.len() - 1);
             if rival >= i { rival += 1; }
             let (pair, land, foe) = (format!("{}–{}", AIRPORTS[r.a].code, AIRPORTS[r.b].code), COUNTRIES[country], self.airlines[rival].name.clone());
-            let id = self.pick(8);
-            let (title, text, options, hints) = match id {
-                0 => ("The mechanic's call", format!("Your chief mechanic wants a plane on {pair} grounded for a week. Every seat is sold for the holiday weekend."),
-                    ["Ground it", "Fly it"], ["Lose a week of flights, +3 reputation", "+$600k, but the plane gets much worse"]),
-                1 => ("Crew room revolt", "Your cabin crews want a raise, and they've already printed the placards.".into(),
-                    ["Pay up", "Call their bluff"], ["-$2.0M, +5 reputation", "Half the time they walk: -12 reputation"]),
-                2 => ("The minister's nephew", format!("A minister in {land} has a nephew who would make a wonderful regional director. He has never had a job."),
-                    ["Hire him", "Decline politely"], ["+15 opinion there, -5 reputation", "-12 opinion there"]),
-                3 => ("A brown envelope", format!("Someone left {foe}'s internal safety audit on your desk. It's ugly."),
-                    ["Leak it to the press", "Send it back"], ["Their reputation -14. They'll know. -5 trust", "They owe you: relations +25"]),
-                4 => ("Cheap fuel, no questions", "A trader offers 60 days of fuel at 35% off for $2.5M up front. Cash. Tonight.".into(),
-                    ["Take the deal", "Walk away"], ["60% it's real, 40% he vanishes", "He sells it to a rival instead"]),
-                5 => ("Stranded workers", format!("A labour agency collapsed, stranding hundreds of workers in {land}. They're asking you to fly them home."),
-                    ["Fly them free", "Full fare"], ["-$1.5M, +8 reputation, +10 opinion there", "+$1.0M, -8 reputation"]),
-                6 => ("It's on video", format!("A passenger was hauled off your {pair} flight. Eleven million views and climbing."),
-                    ["Apologise and pay", "Deny everything"], ["-$1.0M, -2 reputation", "Half the time it blows up: -14 reputation"]),
-                _ => ("Presidential charter", format!("The government of {land} needs a plane. Yours. For ten days. For free."),
-                    ["Roll out the carpet", "It's in maintenance"], ["Lose a plane for 10 days, +18 opinion there", "-10 opinion there"]),
-            };
+            let id = self.pick(DILEMMAS);
+            let (title, text, options, hints) = dilemma(id, &pair, land, &foe);
             self.airlines[i].card = Some(Card {
                 id, title: title.into(), text, options: options.map(String::from), hints: hints.map(String::from),
                 expires: day + 10, plane, country, rival,
@@ -1098,7 +1151,7 @@ impl Game {
     fn station(&mut self, who: usize, route: u32, kind: Kind, km: f64) {
         if let Some(k) = self.parked(who, kind, km) { self.planes[k].route = Some(route); return; }
         self.airlines[who].cash -= kind.spec().price;
-        let ready = self.day() + 6;
+        let ready = self.day() + DELIVERY;
         self.deliver(who, kind, Some(route), 95.0, ready);
     }
     fn deliver(&mut self, who: usize, kind: Kind, route: Option<u32>, cond: f64, ready: u32) {
@@ -1206,7 +1259,7 @@ impl Game {
                 let cost = kind.spec().price * count as f64;
                 self.fund(who, cost, borrow)?;
                 self.airlines[who].cash -= cost;
-                for _ in 0..count { self.deliver(who, kind, None, 95.0, day + 6); }
+                for _ in 0..count { self.deliver(who, kind, None, 95.0, day + DELIVERY); }
             }
             Command::Assign { plane, route } => {
                 let k = self.planes.iter().position(|p| p.id == plane && p.airline == who).ok_or("That isn't your plane")?;
@@ -1290,23 +1343,42 @@ impl Game {
                 if !self.has_pact(who, with, deal) { return Err("You have no such deal".into()); }
                 self.betray(who, with, Some(deal));
             }
-            Command::DeclareWar { on } => {
+            Command::DeclareWar { on, ref demand } => {
                 self.rival(who, on)?;
                 if self.at_war(who, on) { return Err("You're already at war".into()); }
                 if self.truce(who, on) { return Err("There's a truce in force".into()); }
-                let Some(&(a, b)) = self.shared_pairs(who, on).first() else { return Err("You need to share a route to fight over".into()) };
+                let hit = if demand.is_some() { self.reach(who, on) } else { vec![] };
+                let over = self.shared_pairs(who, on).first().copied().or(self.routes.iter().find(|r| hit.first() == Some(&r.id)).map(|r| (r.a, r.b)));
+                let Some((a, b)) = over else { return Err(if demand.is_some() { "You can't hurt them yet. Fly to both ends of one of their routes first" } else { "You need to share a route to fight over" }.into()) };
+                let demand = match demand {
+                    None => None,
+                    Some(c) => {
+                        let ap = crate::world::airport(c).ok_or("Unknown airport")?;
+                        if self.hub(who, ap).is_some() { return Err("It's your hub: you don't need slots there".into()); }
+                        if self.spare_slot(on, ap).is_none() { return Err("They have no slot there to give".into()); }
+                        Some(ap)
+                    }
+                };
                 if self.pacts.iter().any(|p| (p.a, p.b) == (who, on) || (p.a, p.b) == (on, who)) { self.betray(who, on, None); }
-                self.wars.push(War { a: who, b: on, ends: day + 90 });
+                self.wars.push(War { a: who, b: on, ends: day + WAR_DAYS, demand, hit });
                 self.offers.retain(|o| !((o.from, o.to) == (who, on) || (o.from, o.to) == (on, who)));
                 self.relate(who, on, -30.0);
                 let t = format!("FARE WAR! {} goes after {} over {}–{}.", self.airlines[who].name, self.airlines[on].name, AIRPORTS[a].code, AIRPORTS[b].code);
+                let t = match demand { Some(ap) => format!("{} It wants a slot at {}.", t, AIRPORTS[ap].code), None => t };
                 self.post("war", Some(who), t);
             }
             Command::Concede { to } => {
                 self.rival(who, to)?;
                 if !self.at_war(who, to) { return Err("You're not at war".into()); }
                 let shared = self.shared_pairs(who, to);
+                let demand = self.wars.iter().find(|w| (w.a, w.b) == (to, who)).and_then(|w| w.demand);
                 self.end_war(who, to);
+                if let Some(ap) = demand && self.hub(to, ap).is_none() && self.hand_over(who, to, ap) {
+                    self.relate(who, to, -10.0);
+                    let t = format!("{} surrenders to {} and hands over a slot at {}.", self.airlines[who].name, self.airlines[to].name, AIRPORTS[ap].code);
+                    self.post("war", Some(to), t);
+                    return Ok(());
+                }
                 // The loser leaves its best contested route.
                 let best = self.routes.iter().filter(|r| r.airline == who && shared.contains(&(r.a, r.b)))
                     .max_by(|x, y| x.pax.total_cmp(&y.pax)).cloned();
@@ -1333,33 +1405,37 @@ impl Game {
                 a.leader = Some(who);
                 a.ends = a.ends.max(day + 2);
             }
+            Command::AskSlot { from, ref airport, pay } => self.ask_slot(who, who, from, crate::world::airport(airport).ok_or("Unknown airport")?, pay)?,
+            Command::SellSlot { to, ref airport, pay } => self.ask_slot(who, to, who, crate::world::airport(airport).ok_or("Unknown airport")?, pay)?,
+            Command::PriceSlot { ask, pay } => self.price_slot(who, ask, pay)?,
+            Command::AnswerSlot { ask, accept } => self.answer_slot(who, ask, accept)?,
             Command::Lobby { country } => {
                 if country >= COUNTRIES.len() { return Err("Unknown country".into()); }
                 let ready = self.airlines[who].lobby_ready[country];
                 if ready > day { return Err(format!("They'll take your calls again in {} days", ready - day)); }
-                self.afford(who, 2e6)?;
+                self.afford(who, LOBBY.0)?;
                 let a = &mut self.airlines[who];
-                a.cash -= 2e6;
-                a.lobby_ready[country] = day + 30;
-                let charm = if a.done.contains(&9) { 21.0 } else { 14.0 };
+                a.cash -= LOBBY.0;
+                a.lobby_ready[country] = day + LOBBY.3;
+                let charm = if a.done.contains(&9) { LOBBY.1 * 1.5 } else { LOBBY.1 };
                 Self::bump(&mut a.opinion[country], charm, -100.0);
-                Self::bump(&mut a.heat[country], -12.0, 0.0);
+                Self::bump(&mut a.heat[country], -LOBBY.2, 0.0);
             }
             Command::Choose { option } => self.choose(who, option)?,
         }
         Ok(())
     }
 
-    fn end_war(&mut self, x: usize, y: usize) {
+    pub fn end_war(&mut self, x: usize, y: usize) {
         self.wars.retain(|w| !((w.a, w.b) == (x, y) || (w.a, w.b) == (y, x)));
-        let ends = self.day() + 90;
-        self.truces.push(War { a: x, b: y, ends });
+        let ends = self.day() + TRUCE;
+        self.truces.push(War { a: x, b: y, ends, demand: None, hit: vec![] });
     }
 
     /// Break one deal (or all of them) with another airline. Everyone notices.
     fn betray(&mut self, who: usize, with: usize, deal: Option<Deal>) {
         self.pacts.retain(|p| !(((p.a, p.b) == (who, with) || (p.a, p.b) == (with, who)) && deal.is_none_or(|d| d == p.deal)));
-        Self::bump(&mut self.airlines[who].trust, -25.0, 0.0);
+        Self::bump(&mut self.airlines[who].trust, -BETRAYAL, 0.0);
         self.relate(who, with, -40.0);
         let what = deal.map_or("every deal".into(), |d| format!("their {}", d.name()));
         let t = format!("{} tears up {what} with {}.", self.airlines[who].name, self.airlines[with].name);
@@ -1419,7 +1495,8 @@ impl Game {
                 if r.airline == me { v["profit"] = json!(r.profit); v["matching"] = json!(r.matching); v["advice"] = json!(self.advice(&look, r)); v["auto"] = json!(r.auto); if r.profit < 0.0 { v["why"] = self.insight(&look, r); } v["seats"] = json!(r.seats); v["office"] = json!(r.office); v["feeds"] = json!(if r.via > 0.0 { r.feeds * r.linked / r.via } else { 0.0 }); }
                 v
             }).collect::<Vec<_>>(),
-            "wars": self.wars.iter().map(|w| json!([w.a, w.b, w.ends - day])).collect::<Vec<_>>(),
+            "wars": self.wars.iter().map(|w| json!([w.a, w.b, w.ends - day, w.demand])).collect::<Vec<_>>(),
+            "slot_asks": self.slot_asks_view(me),
             "offers": self.offers_view(me),
             "auctions": self.auctions.iter().map(|a| json!({"airport": a.airport, "bid": a.bid, "leader": a.leader, "ends_in": a.ends - day})).collect::<Vec<_>>(),
             "paper": self.papers.last().map(|p| json!({"no": p.no, "day": p.day, "head": p.stories.first().map(|s| &s.head)})),
