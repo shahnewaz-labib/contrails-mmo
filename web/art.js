@@ -7,7 +7,7 @@ const ICONS = {
   drop: '<path d="M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z"/>',
   bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.900c-.5.4-.5 1-.5 1.600H9c0-.6 0-1.2-.5-1.600A6 6 0 0 1 12 3z"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5.5 5 12.5 0 18M12 3c-5 5.5-5 12.5 0 18"/>',
-  plane: '<path d="M21 12c0-1-1-1.5-2-1.500h-4.500L9 3.500H7l2.5 7H5.500L4 8.500H2.500l1 3.5-1 3.500H4l1.5-2h4L7 20.500h2l5.5-7H19c1 0 2-.5 2-1.500z"/>',
+  plane: '<path d="M21 3c-1-1-2.600-.7-3.600.3L14 6.800 5 4.300 3.400 5.900l7 4.500-3.600 3.600-2.600-.5L2.800 15l3.500 2.700L9 21.200l1.500-1.400-.5-2.600 3.600-3.600 4.500 7 1.600-1.600L17.200 10l3.500-3.400c1-1 1.300-2.600.3-3.600z"/>',
   flame: '<path d="M12 3c1 4 5 5.5 5 10.500a5 5 0 0 1-10 0c0-2 1-3 2-4 .3 1.5 1 2 1.7 2C11.5 9 10.5 6 12 3z"/>',
   torn: '<path d="M6 3h12v7l-3 1.5 2 2-3 1 1 2.5-4-1.500M6 3v18h6l1-3"/>',
   link: '<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>',
@@ -21,29 +21,46 @@ const ICONS = {
   tie: '<circle cx="12" cy="7" r="3.5"/><path d="M5 20c0-5 3-7 7-7s7 2 7 7M12 13l-1.5 2 1.5 5 1.5-5z"/>',
   mail: '<path d="M3 6h18v12H3zM3 7l9 7 9-7"/>',
   video: '<rect x="3" y="6" width="12" height="12" rx="2"/><path d="M15 11l6-3.500v9L15 13z"/>',
+  route: '<circle cx="6" cy="17" r="3"/><circle cx="19" cy="6" r="1.800"/><path d="M6 10c1-3 4-4 9-4" stroke-dasharray="1 4"/>',
+  dots: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="4"/>',
+  bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.500 2h-15zM10 21h4"/>',
+  gear: '<circle cx="12" cy="12" r="3.200"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.600 5.600l2.200 2.200M16.200 16.200l2.200 2.200M5.600 18.400l2.200-2.200M16.200 7.800l2.200-2.200"/>',
+  target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1.500v4M12 18.500v4M1.500 12h4M18.500 12h4"/>',
+  hub: '<circle cx="12" cy="12" r="8.500"/><circle cx="12" cy="12" r="3" fill="currentColor"/>',
+  flask: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M7.500 15h9"/>',
+  box: '<path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  check: '<path d="M5 12.500l5 5L19 7"/>',
+  flag: '<path d="M6 21V4h12l-3 4 3 4H6"/>',
+  next: '<path d="M9 5l7 7-7 7"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  map: '<path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14"/>',
   person: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-5 3-7.5 8-7.500s8 2.5 8 7.5"/>',
 };
 const icon = (name, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ICONS.star}</svg>`;
-const NEWS_ICON = { world: 'globe', route: 'plane', war: 'flame', betrayal: 'torn', deal: 'link', incident: 'alert', politics: 'capitol', auction: 'gavel', card: 'star', talk: 'chat' };
+const NEWS_ICON = { world: 'globe', route: 'plane', war: 'flame', betrayal: 'torn', deal: 'link', incident: 'alert', politics: 'capitol', auction: 'gavel', card: 'star', talk: 'chat', career: 'flag', hub: 'hub', research: 'flask', star: 'star', trophy: 'trophy', cargo: 'box' };
 
 /** A tail fin in the airline's colour with its two-letter code. */
 const tail = (a, size = 34) => `<svg class="tail" width="${size}" height="${size}" viewBox="0 0 40 40" aria-hidden="true">
   <path d="M3 36 21 6q2-3 5.5-3H34q3 0 2.6 3L33 36z" fill="${a.color}"/><path d="M8.5 27 34.5 21 33.5 30 5.5 32z" fill="#fff" opacity=".22"/>
   <text x="22.5" y="25.5" text-anchor="middle" font-size="12.5" font-weight="800" fill="#fff" font-family="system-ui,sans-serif">${a.code}</text></svg>`;
 
-const SHAPES = { atr72: [80, 5, 0], e195: [96, 5.2, 1], b38m: [102, 5.8, 1], a320: [100, 6, 1], a321: [116, 6, 1], a339: [134, 7.5, 1], b789: [132, 7.5, 1], b77w: [146, 8, 1], a388: [142, 11, 2] };
+// length, body height, engines per side drawn (0 = propeller, -1 = at the tail), upper deck
+const SHAPES = { atr42: [70, 5, 0], atr72: [80, 5, 0], dh8d: [90, 5, 0], at7f: [80, 5, 0], e175: [86, 5.2, 1], crj9: [94, 4.6, -1], e190: [92, 5.2, 1], e195: [98, 5.2, 1], bcs1: [92, 5.6, 1], bcs3: [100, 5.6, 1], a319: [88, 6, 1], b737: [88, 5.8, 1], b738: [102, 5.8, 1], b73f: [102, 5.8, 1], b38m: [102, 5.8, 1], a320: [98, 6, 1], a321: [114, 6, 1], b752: [120, 5.8, 1],
+  b763: [124, 7, 1], b76f: [124, 7, 1], a343: [138, 7.2, 2], b788: [124, 7.4, 1], a339: [134, 7.5, 1], b789: [134, 7.4, 1], b78x: [144, 7.4, 1], a359: [140, 7.6, 1], b77w: [148, 8, 1], b77f: [138, 8, 1], conc: [146, 4.2, 1], b748: [150, 8.6, 2, 'half'], a388: [142, 11, 2, 'full'] };
 /** Side view of an aircraft, nose to the right. */
 function sideview(kind, color, width = 132) {
-  const [L, H, engines] = SHAPES[kind], x = (160 - L) / 2 + 2, y = 27, X = f => (x + L * f).toFixed(1), Y = f => (y + H * f).toFixed(1);
+  const [L, H, engines, deck] = SHAPES[kind], freight = kind.endsWith('f'), x = (160 - L) / 2 + 2, y = 27, X = f => (x + L * f).toFixed(1), Y = f => (y + H * f).toFixed(1), wide = Math.max(112, L + 16), view = `${(82 - wide / 2).toFixed(1)} ${(26 - wide * 0.155).toFixed(1)} ${wide} ${(wide * 0.31).toFixed(1)}`;
+  if (kind === 'conc') return `<svg class="side" width="${width}" height="${width * 0.31}" viewBox="0 0 160 50" aria-hidden="true"><path d="M20 25L14 9H22L46 23z" fill="${color}"/><path d="M8 26Q40 21 110 22Q138 23 156 32Q130 30 108 31H30Q16 30 8 26z" fill="#fff" stroke="#4b6472" stroke-width=".9"/><path d="M26 29L104 29L60 34H24z" fill="#c3d0d7" stroke="#4b6472" stroke-width=".7"/><rect x="34" y="33.500" width="26" height="5" rx="1.500" fill="${color}" stroke="#4b6472" stroke-width=".7"/><path d="M44 25.500H122" stroke="#3f6073" stroke-width="1.200" stroke-dasharray="1.200 2.200"/></svg>`;
   const engine = f => `<rect x="${X(f)}" y="${Y(0.95)}" width="${(L * 0.095).toFixed(1)}" height="${(H * 0.85).toFixed(1)}" rx="${(H * 0.4).toFixed(1)}" fill="${color}" stroke="#4b6472" stroke-width=".7"/>`;
   const row = (f, a, b) => `<path d="M${X(a)} ${Y(f)}H${X(b)}" stroke="#3f6073" stroke-width="1.5" stroke-dasharray="1.5 2.2"/>`;
-  return `<svg class="side" width="${width}" height="${width * 0.31}" viewBox="0 0 160 50" aria-hidden="true">
+  return `<svg class="side" width="${width}" height="${width * 0.31}" viewBox="${view}" overflow="visible" aria-hidden="true">
     <path d="M${X(0.02)} ${Y(-0.5)}L${X(-0.035)} ${(y - H - 15).toFixed(1)}H${X(0.045)}L${X(0.2)} ${Y(-0.9)}z" fill="${color}"/>
     <path d="M${X(0)} ${Y(-0.5)}Q${X(0.12)} ${Y(-1)} ${X(0.28)} ${Y(-1)}H${X(0.86)}Q${X(1)} ${Y(-0.7)} ${X(1)} ${Y(0.2)}Q${X(0.97)} ${Y(1)} ${X(0.82)} ${Y(1)}H${X(0.34)}Q${X(0.14)} ${Y(0.75)} ${X(0)} ${Y(-0.25)}z" fill="#fff" stroke="#4b6472" stroke-width=".9"/>
     <path d="M${X(0.13)} ${Y(0.62)}Q${X(0.2)} ${Y(0.98)} ${X(0.34)} ${Y(1)}H${X(0.82)}Q${X(0.95)} ${Y(0.98)} ${X(0.985)} ${Y(0.55)}z" fill="${color}" opacity=".85"/>
-    ${row(kind === 'a388' ? 0.1 : -0.2, 0.2, 0.88)}${kind === 'a388' ? row(-0.5, 0.24, 0.84) : ''}
+    ${freight ? `<rect x="${X(0.68)}" y="${Y(-0.65)}" width="${(L * 0.09).toFixed(1)}" height="${(H * 0.9).toFixed(1)}" rx="1" fill="none" stroke="#4b6472" stroke-width=".8"/>` : row(deck === 'full' ? 0.1 : -0.2, 0.2, 0.88)}${deck === 'full' ? row(-0.5, 0.24, 0.84) : deck ? row(-0.62, 0.66, 0.86) : ''}
     <path d="M${X(0.925)} ${Y(-0.55)}L${X(0.965)} ${Y(-0.25)}H${X(0.915)}z" fill="#33505f"/>
-    ${engines ? `<path d="M${X(0.6)} ${Y(0.35)}L${X(0.37)} ${Y(1.7)}H${X(0.31)}L${X(0.42)} ${Y(0.35)}z" fill="#c3d0d7" stroke="#4b6472" stroke-width=".7"/>${engine(0.52)}${engines > 1 ? engine(0.38) : ''}`
+    ${engines < 0 ? `<path d="M${X(0.6)} ${Y(0.35)}L${X(0.37)} ${Y(1.5)}H${X(0.31)}L${X(0.42)} ${Y(0.35)}z" fill="#c3d0d7" stroke="#4b6472" stroke-width=".7"/><rect x="${X(0.12)}" y="${Y(-1.1)}" width="15" height="4.500" rx="2" fill="${color}" stroke="#4b6472" stroke-width=".7"/>` : engines ? `<path d="M${X(0.6)} ${Y(0.35)}L${X(0.37)} ${Y(1.7)}H${X(0.31)}L${X(0.42)} ${Y(0.35)}z" fill="#c3d0d7" stroke="#4b6472" stroke-width=".7"/>${engine(0.52)}${engines > 1 ? engine(0.38) : ''}`
       : `<path d="M${X(0.36)} ${Y(-1)}H${X(0.62)}L${X(0.6)} ${Y(-1.350)}H${X(0.4)}z" fill="#c3d0d7" stroke="#4b6472" stroke-width=".7"/><rect x="${X(0.44)}" y="${Y(-1.2)}" width="20" height="4.5" rx="2" fill="${color}"/><path d="M${X(0.7)} ${Y(-2.5)}V${Y(0.9)}" stroke="#4b6472" stroke-width="1.3"/>`}
   </svg>`;
 }
@@ -55,3 +72,5 @@ const scene = id => {
   return `<div class="scene" style="background:linear-gradient(120deg,${dark},${light})"><svg viewBox="0 0 400 110" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
     <g fill="#fff" opacity=".13"><circle cx="330" cy="20" r="80"/><circle cx="330" cy="20" r="50"/><path d="M0 95q50-26 100 0t100 0 100 0 100 0v30H0z"/></g></svg>${icon(name)}</div>`;
 };
+const photo = (kind, color, w = 104, big = '') => `<div class="photo ${big}" ${big ? '' : `style="width:${w}px;height:${Math.round(w * 0.6)}px"`}>${sideview(kind, color, big ? 330 : w - 8)}</div>`;
+const logo = (a, size = 46) => `<span class="logo">${tail(a, size * 0.78)}</span>`;

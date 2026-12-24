@@ -1,4 +1,5 @@
 mod ai;
+mod growth;
 mod places;
 mod sim;
 mod world;
@@ -241,7 +242,11 @@ impl Room {
             "airports": world::AIRPORTS.iter().map(|a| json!({"code": a.code, "city": a.city, "country": a.country, "lat": a.lat, "lon": a.lon, "size": a.size})).collect::<Vec<_>>(),
             "countries": world::COUNTRIES.as_slice(),
             "carriers": world::CARRIERS.iter().map(|c| json!({"code": c.code, "name": c.name, "home": c.home, "color": c.color})).collect::<Vec<_>>(),
-            "kinds": world::KINDS.map(|k| { let s = k.spec(); json!({"kind": k, "name": s.name, "seats": s.seats, "range": s.range, "span": s.span}) }),
+            "kinds": world::KINDS.iter().map(|k| { let s = k.spec(); json!({"kind": k, "name": s.name, "class": s.class, "stage": s.stage, "seats": s.seats, "range": s.range, "speed": s.speed, "price": s.price, "burn": s.burn, "upkeep": s.upkeep, "span": s.span, "best": s.best}) }).collect::<Vec<_>>(),
+            "stages": growth::STAGES, "stage_hubs": growth::HUBS,
+            "topics": growth::TOPICS.iter().map(|t| json!({"branch": t.branch, "name": t.name, "text": t.text, "cost": t.cost, "days": t.days})).collect::<Vec<_>>(),
+            "hub_levels": growth::HUB_LEVELS.map(|l| json!({"name": l.0, "bonus": l.1, "cost": l.2})),
+            "mastery": growth::MASTERY.map(|m| json!({"name": m.0, "need": m.1})),
         })
     }
 
@@ -314,6 +319,7 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
         (Method::Get, "/app.js") => file(include_bytes!("../web/app.js"), "text/javascript; charset=utf-8"),
         (Method::Get, "/art.js") => file(include_bytes!("../web/art.js"), "text/javascript; charset=utf-8"),
         (Method::Get, "/style.css") => file(include_bytes!("../web/style.css"), "text/css; charset=utf-8"),
+        (Method::Get, "/figtree.woff2") => file(include_bytes!("../web/figtree.woff2"), "font/woff2"),
         (Method::Get, "/borders.json") => file(include_bytes!("../web/borders.json"), "application/json"),
         (Method::Get, "/countries.json") => file(include_bytes!("../web/countries.json"), "application/json"),
         (Method::Get, "/api/world") => send(Ok(Room::world())),
@@ -325,7 +331,11 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
                 (Some(me), "/api/state") => Ok(r.state(me, local)),
                 (Some(me), "/api/ideas") => Ok(r.game.ideas(me)),
                 (Some(me), _) => match (arg("a").and_then(world::airport), arg("b").and_then(world::airport)) {
-                    (Some(a), Some(b)) if a != b => Ok(r.game.quote(me, a, b)),
+                    (Some(a), Some(b)) if a != b => {
+                        let service = arg("service").and_then(|s| serde_json::from_value(json!(s)).ok());
+                        let plan = arg("fare").and_then(|f| f.parse::<f64>().ok()).filter(|f| f.is_finite()).map(|f| sim::Plan { fare: f.clamp(0.5, 1.6), service: service.unwrap_or_default() });
+                        Ok(r.game.quote(me, a, b, arg("cargo") == Some("1"), plan))
+                    }
                     _ => no(400, "Need two different airports"),
                 },
             })
@@ -362,8 +372,8 @@ fn headless(games: u64) {
                 for i in 0..g.airlines.len() {
                     let a = &g.airlines[i];
                     let mine: Vec<_> = g.routes.iter().filter(|r| r.airline == i).collect();
-                    println!("  {:16} value {:>8} cash {:>8} debt {:>7} net/d {:>7} routes {:2} planes {:2} rep {:2.0} trust {:2.0} load {:.2}",
-                        a.name, money(g.value(i)), money(a.cash), money(a.debt), money(a.net), mine.len(),
+                    println!("  {:16} stage {} hubs {} lab {:2} wings {:2} value {:>8} cash {:>8} debt {:>7} net/d {:>7} routes {:2} planes {:2} rep {:2.0} trust {:2.0} load {:.2}",
+                        a.name, a.stage, a.hubs.len(), a.done.len(), a.wings, money(g.value(i)), money(a.cash), money(a.debt), money(a.net), mine.len(),
                         g.planes.iter().filter(|p| p.airline == i).count(), a.rep, a.trust,
                         mine.iter().map(|r| r.load).sum::<f64>() / mine.len().max(1) as f64);
                 }
@@ -384,7 +394,13 @@ mod tests {
         for _ in 0..days * STEPS_PER_DAY { g.step(); }
         g
     }
-    fn open(a: &str, b: &str) -> Command { Command::OpenRoute { a: a.into(), b: b.into(), kind: world::Kind::A320, borrow: false } }
+    /// A new game with everyone past the turboprop stage.
+    fn grown() -> Game {
+        let mut g = Game::new(1, 0);
+        for a in &mut g.airlines { a.stage = 2; }
+        g
+    }
+    fn open(a: &str, b: &str) -> Command { Command::OpenRoute { a: a.into(), b: b.into(), kind: world::Kind::A320, borrow: false, fare: None, service: growth::Service::Comfort } }
 
     #[test]
     fn same_seed_same_game() {
@@ -408,7 +424,7 @@ mod tests {
 
     #[test]
     fn non_compete_blocks_until_broken() {
-        let mut g = Game::new(1, 0);
+        let mut g = grown();
         g.apply(1, open("DXB", "DAC")).unwrap();
         g.apply(0, Command::Propose { to: 1, deal: Deal::NonCompete }).unwrap();
         let offer = g.offers[0].id;
@@ -427,12 +443,12 @@ mod tests {
     #[test]
     fn outbid_money_comes_back() {
         let mut g = Game::new(1, 0);
-        let ap = 0;
+        let ap = world::airport("CGP").unwrap();
         g.auctions.push(sim::Auction { airport: ap, bid: 1e6, leader: None, ends: 5 });
         let cash = g.airlines[0].cash;
-        g.apply(0, Command::Bid { airport: "DAC".into(), amount: 1e6 }).unwrap();
-        assert!(g.apply(1, Command::Bid { airport: "DAC".into(), amount: 1.05e6 }).is_err());
-        g.apply(1, Command::Bid { airport: "DAC".into(), amount: 2e6 }).unwrap();
+        g.apply(0, Command::Bid { airport: "CGP".into(), amount: 1e6 }).unwrap();
+        assert!(g.apply(1, Command::Bid { airport: "CGP".into(), amount: 1.05e6 }).is_err());
+        g.apply(1, Command::Bid { airport: "CGP".into(), amount: 2e6 }).unwrap();
         assert_eq!(g.airlines[0].cash, cash);
     }
 
@@ -482,7 +498,7 @@ mod tests {
     #[test]
     fn cards_stop_the_clock_only_when_alone() {
         for (company, speed) in [(false, 0), (true, 3)] {
-            let mut r = Room::new(Game::new(1, 0), vec![], None);
+            let mut r = Room::new(grown(), vec![], None);
             join(&mut r, 0);
             if company { join(&mut r, 1); }
             r.game.apply(0, open("DAC", "DXB")).unwrap();
@@ -504,7 +520,7 @@ mod tests {
                 Some(r) => Command::AddPlane { route: r as u32, kind, borrow: true },
                 None => {
                     let code = |k: &str| world::AIRPORTS[i[k].as_u64().unwrap() as usize].code.to_string();
-                    Command::OpenRoute { a: code("a"), b: code("b"), kind, borrow: true }
+                    Command::OpenRoute { a: code("a"), b: code("b"), kind, borrow: true, fare: None, service: growth::Service::Comfort }
                 }
             };
             g.apply(who, cmd).unwrap();
@@ -512,5 +528,83 @@ mod tests {
             assert!((a.debt - debt - i["loan"].as_f64().unwrap()).abs() < 1.0);
             assert!((cash + a.debt - debt - i["cost"].as_f64().unwrap() - a.cash).abs() < 1.0 && a.cash > -1.0);
         }
+    }
+
+    #[test]
+    fn every_airline_can_get_started() {
+        for pick in 0..world::CARRIERS.len() {
+            let g = Game::new(1, pick);
+            let ideas = g.ideas(0);
+            assert!(ideas.as_array().unwrap().len() >= 2, "{} has nowhere to fly: {ideas}", world::CARRIERS[pick].name);
+        }
+    }
+
+    #[test]
+    fn hubs_research_and_career_have_gates() {
+        let mut g = Game::new(1, 0);
+        assert!(g.apply(0, open("DAC", "DXB")).is_err(), "jets are locked for a startup");
+        assert!(g.apply(0, Command::OpenHub { airport: "CCU".into() }).is_err());
+        assert!(g.apply(0, Command::Research { topic: 1 }).is_err());
+        assert!(g.apply(0, Command::Research { topic: 99 }).is_err());
+        g.apply(0, Command::Research { topic: 0 }).unwrap();
+        assert!(g.apply(0, Command::Research { topic: 3 }).is_err(), "one at a time");
+        for _ in 0..16 * STEPS_PER_DAY { g.step(); }
+        assert!(g.has(0, 0) && g.airlines[0].lab.is_none());
+        g.airlines[0].stage = 3;
+        g.airlines[0].cash = 1e9;
+        assert!(g.apply(0, open("DEL", "DXB")).is_err(), "routes start from hubs");
+        g.apply(0, open("DAC", "DXB")).unwrap();
+        g.apply(0, Command::OpenHub { airport: "DXB".into() }).unwrap();
+        g.apply(0, open("DEL", "DXB")).unwrap();
+        g.apply(0, Command::UpgradeHub { airport: "DXB".into() }).unwrap();
+        assert!(g.bonus(0, world::airport("DXB").unwrap(), 0, false, 0.0) > 1.03);
+    }
+
+    #[test]
+    fn travellers_connect_through_a_hub() {
+        let mut g = grown();
+        g.airlines[0].cash = 1e9;
+        for a in ["CCU", "BKK"] { g.apply(0, open("DAC", a)).unwrap(); }
+        // Empty the cabins so there is room for people changing planes.
+        for r in &mut g.routes { r.fare = 1.6; }
+        for _ in 0..12 * STEPS_PER_DAY { g.step(); }
+        let mine: Vec<_> = g.routes.iter().filter(|r| r.airline == 0).collect();
+        assert!(mine.iter().all(|r| r.linked > 0.0 && r.pax + r.linked <= r.seats + 1e-6));
+    }
+
+    #[test]
+    fn freight_and_upgrades() {
+        let mut g = grown();
+        g.airlines[0].stage = 3;
+        g.airlines[0].cash = 1e9;
+        let cargo = |g: &mut Game| g.apply(0, Command::OpenRoute { a: "DAC".into(), b: "DXB".into(), kind: world::Kind::B73f, borrow: false, fare: None, service: Default::default() });
+        g.apply(0, open("DAC", "DXB")).unwrap();
+        assert!(cargo(&mut g).is_ok(), "freight and passengers can share a pair");
+        assert!(cargo(&mut g).is_err());
+        let (p, f) = (g.routes[0].id, g.routes[1].id);
+        assert!(g.apply(0, Command::AddPlane { route: p, kind: world::Kind::B73f, borrow: false }).is_err());
+        let ids: Vec<u32> = g.planes.iter().filter(|x| x.airline == 0 && x.route == Some(p)).map(|x| x.id).collect();
+        let cash = g.airlines[0].cash;
+        g.apply(0, Command::Upgrade { planes: ids.clone(), what: growth::Upgrade::Dense }).unwrap();
+        assert!(g.airlines[0].cash < cash && g.planes.iter().find(|x| x.id == ids[0]).unwrap().seats() == 207.0);
+        assert!(g.apply(1, Command::Upgrade { planes: ids, what: growth::Upgrade::Fuel }).is_err(), "not their plane");
+        while g.airlines[0].contracts.is_empty() { g.step(); assert!(g.day() < 60); }
+        let id = g.airlines[0].contracts[0].id;
+        g.apply(0, Command::Contract { id, accept: true }).unwrap();
+        assert!(g.apply(0, Command::Contract { id, accept: true }).is_err());
+        assert!(g.routes.iter().find(|r| r.id == f).unwrap().pax > 0.0);
+    }
+
+    #[test]
+    fn games_from_before_careers_still_load() {
+        let mut v = serde_json::to_value(played(3, 200)).unwrap();
+        // Strip everything this version added.
+        for a in v["airlines"].as_array_mut().unwrap() { for k in ["stage", "hubs", "flown", "done", "lab", "contracts", "next_contract", "month", "wings", "visited", "plane_no"] { a.as_object_mut().unwrap().remove(k); } }
+        for r in v["routes"].as_array_mut().unwrap() { for k in ["cargo", "service", "auto", "carried", "medal", "seats", "via", "via_pay", "linked"] { r.as_object_mut().unwrap().remove(k); } }
+        for p in v["planes"].as_array_mut().unwrap() { for k in ["no", "fuel", "tanks", "cabin", "flights", "earned"] { p.as_object_mut().unwrap().remove(k); } }
+        let mut r = Room::parse(v.to_string().as_bytes()).unwrap();
+        for a in &r.game.airlines { assert_eq!(a.hubs[0].airport, a.home); }
+        for _ in 0..100 { r.game.step(); }
+        r.game.view(0);
     }
 }

@@ -1,5 +1,6 @@
 //! Scripted rivals. They see the game and act through `Game::apply`, exactly
 //! like a human or an LLM agent, so swapping one out later touches nothing else.
+use crate::growth::*;
 use crate::sim::*;
 use crate::world::*;
 
@@ -34,12 +35,13 @@ fn think(g: &mut Game, i: usize) {
     wars(g, i);
     diplomacy(g, i);
     auctions(g, i);
-    for _ in 0..2 { if !expand(g, i) { break; } }
+    invest(g, i);
+    for _ in 0..if g.day() < 40 { 2 } else { 1 } { if !expand(g, i) { break; } }
 
     // Sell planes nobody needs, pay the bank back when flush.
     for kind in KINDS {
         if g.planes.iter().filter(|p| p.airline == i && p.route.is_none()).count() > 1 {
-            let _ = g.apply(i, Command::SellPlane { kind });
+            let _ = g.apply(i, Command::SellPlane { kind, plane: None });
         }
     }
     let a = &g.airlines[i];
@@ -77,7 +79,7 @@ fn fares(g: &mut Game, i: usize) {
             let _ = g.apply(i, Command::CloseRoute { route: r.id });
             continue;
         }
-        let low = g.routes.iter().filter(|s| s.airline != i && s.a == r.a && s.b == r.b).map(|s| s.fare).fold(f64::INFINITY, f64::min);
+        let low = g.routes.iter().filter(|s| s.rivals(&r)).map(|s| s.fare).fold(f64::INFINITY, f64::min);
         let mut fare = r.fare;
         if r.load > 0.93 { fare += 0.04; } else if r.load < 0.65 { fare -= 0.04; }
         if low.is_finite() && fare > low && aggression > 0.55 { fare = fare.min(low + 0.05); }
@@ -132,14 +134,32 @@ fn auctions(g: &mut Game, i: usize) {
 
 /// Is this airport in or next to the network?
 fn wants(g: &Game, i: usize, ap: usize) -> bool {
-    !g.held.iter().any(|h| h.airline == i && h.airport == ap)
-        && g.routes.iter().filter(|r| r.airline == i).flat_map(|r| [r.a, r.b]).chain([g.airlines[i].home]).any(|h| {
+    g.hub(i, ap).is_none() && !g.held.iter().any(|h| h.airline == i && h.airport == ap)
+        && g.airlines[i].hubs.iter().map(|h| h.airport).any(|h| {
             // Is there a good route here that only lacks this slot?
-            h != ap && (h == g.airlines[i].home || AIRPORTS[h].size >= 6.0)
-                && g.used_slots(h) < g.slots[h]
-                && !g.routes.iter().any(|r| r.airline == i && (r.a, r.b) == (h.min(ap), h.max(ap)))
-                && KINDS.iter().zip(g.estimates(i, h, ap)).any(|(k, gain)| distance(h, ap) <= k.spec().range && gain > 35e3)
+            h != ap && !g.routes.iter().any(|r| r.airline == i && (r.a, r.b) == (h.min(ap), h.max(ap)))
+                && KINDS.iter().zip(g.estimates(i, h, ap, false, None)).any(|(&k, e)| e.profit > 25e3 && g.check_kind(i, k, distance(h, ap)).is_ok())
         })
+}
+
+/// Research, hubs, contracts and upgrades.
+fn invest(g: &mut Game, i: usize) {
+    for c in g.airlines[i].contracts.clone().iter().filter(|c| c.ends.is_none()) { let _ = g.apply(i, Command::Contract { id: c.id, accept: true }); }
+    let cash = g.airlines[i].cash;
+    let topics: Vec<usize> = (0..TOPICS.len()).filter(|&t| g.check_research(i, t).is_ok_and(|c| c * 2.5 + 8e6 < cash)).collect();
+    if !topics.is_empty() { let topic = topics[g.pick(topics.len())]; let _ = g.apply(i, Command::Research { topic }); }
+    if g.hub_cost(i).is_some_and(|c| c * 1.15 + 10e6 < g.airlines[i].cash) {
+        let mut best: Vec<usize> = g.routes.iter().filter(|r| r.airline == i).flat_map(|r| [r.a, r.b]).filter(|&ap| g.check_hub(i, ap).is_ok()).collect();
+        best.sort_by(|&x, &y| AIRPORTS[y].size.total_cmp(&AIRPORTS[x].size).then(x.cmp(&y)));
+        if let Some(&ap) = best.first() { let _ = g.apply(i, Command::OpenHub { airport: AIRPORTS[ap].code.into() }); }
+    }
+    for h in g.airlines[i].hubs.clone() {
+        if HUB_LEVELS.get(h.level + 1).is_some_and(|l| l.2 * 1.6 + 15e6 < g.airlines[i].cash) { let _ = g.apply(i, Command::UpgradeHub { airport: AIRPORTS[h.airport].code.into() }); }
+    }
+    if g.airlines[i].cash > 90e6 {
+        let planes: Vec<u32> = g.planes.iter().filter(|p| p.airline == i && p.fuel < 2).take(5).map(|p| p.id).collect();
+        if !planes.is_empty() { let _ = g.apply(i, Command::Upgrade { planes, what: Upgrade::Fuel }); }
+    }
 }
 
 /// Make the best investment available. Returns whether anything was bought.
@@ -147,49 +167,42 @@ fn expand(g: &mut Game, i: usize) -> bool {
     let me = &g.airlines[i];
     let started = g.day() < 40;
     let reserve = if started { 3e6 } else { 8e6 };
-    let home = me.home;
     // Score = payback speed. New routes must touch the network.
     let mut best: Option<(f64, Command, f64)> = None;
     let mut blocked: Option<(f64, usize)> = None;
-    let mut hubs: Vec<usize> = vec![home];
-    for r in g.routes.iter().filter(|r| r.airline == i) {
-        for ap in [r.a, r.b] { if !hubs.contains(&ap) && AIRPORTS[ap].country == AIRPORTS[home].country { hubs.push(ap); } }
-    }
-    // Once established, build bases at big airports already served.
-    if g.routes.iter().filter(|r| r.airline == i).count() >= 4 {
-        for r in g.routes.iter().filter(|r| r.airline == i) {
-            for ap in [r.a, r.b] { if AIRPORTS[ap].size >= 6.0 && !hubs.contains(&ap) { hubs.push(ap); } }
-        }
-    }
-    // Use any slot won at auction.
-    for h in g.held.iter().filter(|h| h.airline == i) { if !hubs.contains(&h.airport) { hubs.push(h.airport); } }
-    hubs.truncate(7);
+    let hubs: Vec<usize> = me.hubs.iter().map(|h| h.airport).collect();
+    // Loyal airlines pamper passengers; aggressive ones pack them in.
+    let service = if me.loyalty > 0.7 { Service::Premium } else if me.aggression > 0.7 { Service::Basic } else { Service::Comfort };
     for &h in &hubs {
         for b in 0..AIRPORTS.len() {
             // Skip pairs too thin to ever pay for a plane.
-            if b == h || demand(h, b) * ref_fare(distance(h, b)) < 40e3 { continue; }
+            if b == h || demand(h, b) * ref_fare(distance(h, b)) < 20e3 { continue; }
             let (x, y) = (h.min(b), h.max(b));
-            let mine = g.routes.iter().find(|r| r.airline == i && r.a == x && r.b == y);
-            // Give a fresh route time to prove itself.
-            if mine.is_some_and(|r| g.day() < r.opened + 25 || r.load < 0.8) { continue; }
-            let fee = if mine.is_some() { Ok(0.0) } else { g.check_open(i, x, y) };
-            for (kind, gain) in KINDS.into_iter().zip(g.estimates(i, x, y)) {
-                if distance(x, y) > kind.spec().range { continue; }
-                if gain < 8e3 { continue; }
-                let score = gain / (kind.spec().price.min(g.plane_price(i, kind) + 4e6) + 2e6);
-                match &fee {
-                    Err(e) if e.contains("non-compete") => {
-                        let owner = g.routes.iter().find(|r| r.a == x && r.b == y && r.airline != i && g.has_pact(i, r.airline, Deal::NonCompete)).map(|r| r.airline);
-                        if let Some(o) = owner { if blocked.is_none_or(|(s, _)| score > s) { blocked = Some((score, o)); } }
+            for cargo in [false, true] {
+                if cargo && g.stage(i) < 3 { continue; }
+                let mine = g.routes.iter().find(|r| r.airline == i && r.same(x, y, cargo));
+                // Give a fresh route time to prove itself.
+                if mine.is_some_and(|r| g.day() < r.opened + 25 || r.load < 0.8) { continue; }
+                let fee = if mine.is_some() { Ok(0.0) } else { g.check_open(i, x, y, cargo) };
+                let km = distance(x, y);
+                for (kind, e) in KINDS.into_iter().zip(g.estimates(i, x, y, cargo, None)) {
+                    if e.profit < 5e3 || g.check_kind(i, kind, km).is_err() { continue; }
+                    let price = g.plane_price(i, kind, km);
+                    let score = e.profit / (kind.spec().price.min(price + 4e6) + 2e6);
+                    match &fee {
+                        Err(e) if e.contains("non-compete") => {
+                            let owner = g.routes.iter().find(|r| r.airline != i && r.same(x, y, cargo) && g.has_pact(i, r.airline, Deal::NonCompete)).map(|r| r.airline);
+                            if let Some(o) = owner && blocked.is_none_or(|(s, _)| score > s) { blocked = Some((score, o)); }
+                        }
+                        Err(_) => {}
+                        Ok(fee) => if best.as_ref().is_none_or(|(s, ..)| score > *s) {
+                            let cmd = match mine {
+                                Some(r) => Command::AddPlane { route: r.id, kind, borrow: false },
+                                None => Command::OpenRoute { a: AIRPORTS[x].code.into(), b: AIRPORTS[y].code.into(), kind, borrow: false, fare: None, service },
+                            };
+                            best = Some((score, cmd, fee + price));
+                        },
                     }
-                    Err(_) => {}
-                    Ok(fee) => if best.as_ref().is_none_or(|(s, ..)| score > *s) {
-                        let cmd = match mine {
-                            Some(r) => Command::AddPlane { route: r.id, kind, borrow: false },
-                            None => Command::OpenRoute { a: AIRPORTS[x].code.into(), b: AIRPORTS[y].code.into(), kind, borrow: false },
-                        };
-                        best = Some((score, cmd, fee + g.plane_price(i, kind)));
-                    },
                 }
             }
         }
@@ -197,7 +210,7 @@ fn expand(g: &mut Game, i: usize) -> bool {
     // Temptation: a protected route much better than anything else.
     if let Some((s, owner)) = blocked {
         let alt = best.as_ref().map_or(0.0, |b| b.0);
-        if s > alt * 1.3 && g.rand() < 0.10 * (1.0 - g.airlines[i].loyalty) {
+        if s > alt * 1.5 && g.rand() < 0.04 * (1.0 - g.airlines[i].loyalty) {
             if g.apply(i, Command::BreakDeal { with: owner, deal: Deal::NonCompete }).is_ok() {
                 say(g, i, &["Nothing personal. Well, a little.", "Contracts are just opinions.", "You'd have done it to me."]);
                 return false;

@@ -1,17 +1,23 @@
 # Airline Game (working title)
 
 Run a real airline on a live world map: 24 airlines to pick from, 221 airports in 191 countries, real aircraft.
-Drag routes, fight rivals, break promises. Highest company value after 3 game years wins (about an hour at normal speed).
+Start with two turboprops, end with an A380. Fight rivals, break promises. Highest company value after 3 game years wins (about an hour at normal speed).
 
-    cargo build --release
-    /mnt/ugreen/build/airline-game/release/airline-game --lan   # then open http://localhost:8787
+    ./airline-game --lan      # then open http://localhost:8787
+
+`./airline-game` is a copy of the built program, so it runs even when the build disk isn't mounted. After changing the
+code or anything in `web/`, rebuild and copy it again:
+
+    cargo build --release && cp /mnt/ugreen/build/airline-game/release/airline-game .
+
+If `/mnt/ugreen` is missing, put `CARGO_TARGET_DIR=/tmp/airline-build` in front and copy from there.
 
 `--lan` lets other devices on your network join. Without it, only this machine can. `--port N` changes the port.
 
 ## Playing together
 
 Each player takes a seat in one airline; scripted rivals fly the rest. Joining gives your browser a private key, so
-nobody else can fly your planes. To switch devices, open your company panel and use "Move to another device". The first
+nobody else can fly your planes. To switch devices, open Settings and use "Move to another device". The first
 player is the host, who can start a new game or free a seat. So can anyone at the machine running the game.
 
 Alone, a dilemma card pauses the game. With company it waits 10 days for an answer. If everyone leaves, the world stops.
@@ -19,18 +25,40 @@ Alone, a dilemma card pauses the game. With company it waits 10 days for an answ
 The game saves to `save.json` every few seconds, in the folder you start it from. It holds the seat keys, so don't share
 it. Starting a new game keeps the old one as `save-previous.json`.
 
-## Rules (v1)
+## Rules (v2)
+
+**Career.** Six stages: Startup, Regional, International, Major, Global, World-Class. Each has two or three goals and
+unlocks bigger aircraft. Major opens freight and a second hub, Global a third, World-Class up to five.
+
+**Hubs.** Every route starts at one of your hubs. You own the terminal there, so your routes need no slot at that end.
+Hubs can be upgraded for +4% and then +10% income on every route that touches them.
+
+**Connecting travellers.** People change planes at your hubs if there are empty seats on both flights, the trip is over
+450 km, the detour is under 1.5 times the direct distance, and you don't already fly it direct.
+
+**Fares, service and rating.** Three fare levels (or fine tune), and three service levels at $3, $9 or $20 a seat. Better
+service, better cabins, well-kept planes and kept promises raise your star rating, which draws passengers.
+
+**Mastery.** Routes earn Bronze, Silver, Gold and Platinum as they carry people: +2% income each.
+
+**Research.** Twelve upgrades in four branches, one at a time, paid in cash and game days.
+
+**Aircraft.** 31 types. Each plane can get better fuel burn, extra range, or a packed or premium cabin.
+
+**Freight.** Freighters fly their own routes alongside passengers. Contracts pay a bonus for tonnes delivered in time.
+
+**Challenges.** Three a month, the same for every airline. Each pays cash; all three earn Gold Wings.
 
 **Economy.** Each city pair has a limited pool of daily passengers, split by fare, number of flights and
 reputation. Profit is tickets minus fuel, upkeep and office costs (which grow with the network). There is one
 drifting world fuel price. Below zero cash for 30 days means bankruptcy protection: half the routes and all
 parked planes go, some debt is forgiven, and you keep playing.
 
-**Airports.** Every route uses one slot at both ends. A slot freed at a full airport is auctioned for 8 days, and
+**Airports.** Every route uses one slot at each end that isn't your own hub. A slot freed at a full airport is auctioned for 8 days, and
 packed airports occasionally add one.
 
 **Politics.** Countries have an opinion of you from -100 to 100. It moves slot prices, and at -60 you are banned from
-new routes. Carrying over half of a country's passengers (once it has 5 routes) builds heat. At 100 you are
+new routes. Carrying over half of a country's passengers (three quarters at home, once it has 5 routes) builds heat. At 100 you are
 fined and lose a route. Lobbying costs $2M a month per country.
 
 **Diplomacy.** Codeshares make both airlines more attractive where networks touch. Non-competes block new routes on
@@ -54,7 +82,7 @@ Send the key with everything else as `Authorization: Bearer <key>`:
 
     GET  /api/state
     GET  /api/ideas                              # best investments within reach
-    GET  /api/quote?a=DXB&b=DAC
+    GET  /api/quote?a=DXB&b=DAC                  # also &cargo=1, &fare=1.25&service=premium
     POST /api/cmd   {"type":"open_route","a":"DXB","b":"DAC","kind":"a320","borrow":true}
     POST /api/speed {"speed":0}                  # 0 to 3; people only, unless no people are playing
     POST /api/leave {}
@@ -63,8 +91,9 @@ Send the key with everything else as `Authorization: Bearer <key>`:
 
 - `src/world.rs` aircraft, airlines, demand; `src/places.rs` countries and airports (append only)
 - `src/sim.rs` all the rules; deterministic for a given seed, commands and handovers
+- `src/growth.rs` career, hubs, connections, research, upgrades, contracts, challenges
 - `src/ai.rs` scripted rivals
 - `src/main.rs` seats, clock, web server, and `--headless N` to play N scripted games for balance checks
 - `web/app.js` map and panels; `web/art.js` drawings
 
-Map data: Natural Earth. Airport locations: OurAirports. Both public domain.
+Map data: Natural Earth. Airport locations: OurAirports. Both public domain. Typeface: Figtree (SIL Open Font License).

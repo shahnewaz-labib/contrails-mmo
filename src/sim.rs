@@ -1,6 +1,7 @@
 //! The rules engine. Everyone (human, scripted rival, future LLM agent) acts
 //! only through `Game::apply`, and the world only moves through `Game::step`.
 //! Same seed + same commands = same game.
+use crate::growth::*;
 use crate::world::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,6 +13,8 @@ const OUTSIDE: f64 = 0.55; // pull of "not flying" on each city pair
 const WAR_FARE: f64 = 0.65;
 const HEAT_SHARE: f64 = 0.5;
 const BAN: f64 = -60.0;
+/// Ground handling per passenger.
+pub const HANDLING: f64 = 9.0;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -37,11 +40,24 @@ impl Upkeep {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
     /// With `borrow`, the bank covers whatever you're short.
-    OpenRoute { a: String, b: String, kind: Kind, #[serde(default)] borrow: bool },
+    OpenRoute { a: String, b: String, kind: Kind, #[serde(default)] borrow: bool, #[serde(default)] fare: Option<f64>, #[serde(default)] service: Service },
     CloseRoute { route: u32 },
     AddPlane { route: u32, kind: Kind, #[serde(default)] borrow: bool },
     RemovePlane { route: u32 },
-    SellPlane { kind: Kind },
+    /// Sell a parked plane: a particular one, or any of its kind.
+    SellPlane { kind: Kind, #[serde(default)] plane: Option<u32> },
+    /// Buy planes to keep parked until you need them.
+    BuyPlanes { kind: Kind, count: u32, #[serde(default)] borrow: bool },
+    /// Move a plane to one of your routes, or park it.
+    Assign { plane: u32, route: Option<u32> },
+    Upgrade { planes: Vec<u32>, what: Upgrade },
+    SetService { route: u32, service: Service },
+    /// Let the route set its own fare. Needs the Route strategy research.
+    SetAuto { route: u32, on: bool },
+    OpenHub { airport: String },
+    UpgradeHub { airport: String },
+    Research { topic: usize },
+    Contract { id: u32, accept: bool },
     /// Fare as a multiple of the standard fare, 0.5 to 1.6.
     SetFare { route: u32, fare: f64 },
     /// Standing order: keep matching the cheapest rival, never below 70%.
@@ -96,6 +112,22 @@ pub struct Airline {
     pub lobby_ready: Vec<u32>,
     pub cheap_fuel_until: u32,
     pub think_at: u32,
+    #[serde(default)] pub stage: usize,
+    #[serde(default)] pub hubs: Vec<Hub>,
+    /// Passengers carried, ever.
+    #[serde(default)] pub flown: f64,
+    /// Finished research.
+    #[serde(default)] pub done: Vec<usize>,
+    /// Research under way and the day it finishes.
+    #[serde(default)] pub lab: Option<(usize, u32)>,
+    #[serde(default)] pub contracts: Vec<Contract>,
+    #[serde(default)] pub next_contract: u32,
+    #[serde(default)] pub month: Month,
+    #[serde(default)] pub wings: u32,
+    /// Countries served at least once.
+    #[serde(default)] pub visited: Vec<usize>,
+    /// Last registration number handed out.
+    #[serde(default)] pub plane_no: u32,
 }
 
 impl Airline {
@@ -111,6 +143,19 @@ pub struct Plane {
     pub route: Option<u32>,
     /// Day the plane is available (delivery or repairs).
     pub ready: u32,
+    #[serde(default)] pub no: u32,
+    /// Fuel efficiency upgrades fitted, 0 to 3.
+    #[serde(default)] pub fuel: u32,
+    /// Extra fuel tanks fitted, 0 to 2.
+    #[serde(default)] pub tanks: u32,
+    #[serde(default)] pub cabin: Cabin,
+    #[serde(default)] pub flights: f64,
+    #[serde(default)] pub earned: f64,
+}
+
+impl Plane {
+    pub fn seats(&self) -> f64 { (self.kind.spec().seats * self.cabin.seats()).round() }
+    pub fn range(&self) -> f64 { self.kind.spec().range * (1.0 + 0.08 * self.tanks as f64) }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -126,7 +171,33 @@ pub struct Route {
     pub pax: f64,
     pub load: f64,
     pub profit: f64,
+    /// Freight route: `pax` and `seats` count tonnes.
+    #[serde(default)] pub cargo: bool,
+    #[serde(default)] pub service: Service,
+    #[serde(default)] pub auto: bool,
+    /// Passengers or tonnes carried since opening.
+    #[serde(default)] pub carried: f64,
+    /// Highest mastery already announced.
+    #[serde(default)] pub medal: usize,
+    #[serde(default)] pub seats: f64,
+    /// Connecting travellers offered per day, and what they'd pay.
+    #[serde(default)] pub via: f64,
+    #[serde(default)] pub via_pay: f64,
+    /// Connecting travellers actually aboard per day.
+    #[serde(default)] pub linked: f64,
 }
+
+impl Route {
+    pub fn same(&self, a: usize, b: usize, cargo: bool) -> bool { (self.a, self.b, self.cargo) == (a, b, cargo) }
+    pub fn rivals(&self, o: &Route) -> bool { self.airline != o.airline && self.same(o.a, o.b, o.cargo) }
+}
+
+/// A fare and service level to try out.
+#[derive(Clone, Copy)]
+pub struct Plan { pub fare: f64, pub service: Service }
+/// What one more plane should do, per day.
+#[derive(Clone, Copy)]
+pub struct Estimate { pub profit: f64, pub pax: f64, pub load: f64, pub linked: f64 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Pact { pub a: usize, pub b: usize, pub deal: Deal }
@@ -145,7 +216,9 @@ pub struct Auction { pub airport: usize, pub bid: f64, pub leader: Option<usize>
 pub struct Held { pub airport: usize, pub airline: usize, pub expires: u32 }
 
 #[derive(Serialize, Deserialize, Clone)]
-pub struct News { pub id: u32, pub day: u32, pub kind: String, pub who: Option<usize>, pub text: String }
+pub struct News { pub id: u32, pub day: u32, pub kind: String, pub who: Option<usize>, pub text: String,
+    /// Shown to this airline alone.
+    #[serde(default)] pub only: Option<usize> }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Logged { pub step: u64, pub airline: usize, pub cmd: Command }
@@ -191,7 +264,7 @@ pub fn money(v: f64) -> String {
     let v = v.abs();
     if v >= 1e9 { format!("{s}${:.2}B", v / 1e9) }
     else if v >= 1e6 { format!("{s}${:.1}M", v / 1e6) }
-    else { format!("{s}${:.0}k", v / 1e3) }
+    else { format!("{s}${:.0}K", v / 1e3) }
 }
 
 impl Game {
@@ -209,6 +282,8 @@ impl Game {
                 upkeep: Upkeep::Standard, opinion, heat: vec![0.0; COUNTRIES.len()], relation: vec![0.0; SEATS],
                 net: 0.0, red_days: 0, card: None, next_card: 18 + 5 * i as u32,
                 lobby_ready: vec![0; COUNTRIES.len()], cheap_fuel_until: 0, think_at: 2 + i as u32,
+                stage: 0, hubs: vec![Hub { airport: home, level: 0 }], flown: 0.0, done: vec![], lab: None, contracts: vec![], next_contract: 0,
+                month: Month::default(), wings: 0, visited: vec![AIRPORTS[home].country], plane_no: 0,
             }
         }).collect();
         let mut g = Game {
@@ -228,10 +303,7 @@ impl Game {
         }
         // Two planes each, ready to fly the moment a route opens.
         for airline in 0..g.airlines.len() {
-            for kind in [Kind::Atr72, Kind::A320] {
-                let id = g.id();
-                g.planes.push(Plane { id, airline, kind, cond: 80.0, route: None, ready: 0 });
-            }
+            for _ in 0..2 { g.deliver(airline, Kind::Atr72, None, 80.0, 0); }
         }
         g.post("world", None, format!("{} airlines. {} airports. Three years. Go.", g.airlines.len(), AIRPORTS.len()));
         g
@@ -247,6 +319,25 @@ impl Game {
         for ap in &AIRPORTS[self.slots.len()..] { self.slots.push(ap.slots); }
         self.closed.resize(AIRPORTS.len(), 0);
         self.festive.resize(AIRPORTS.len(), 0);
+        // Airlines from before careers and hubs keep the standing their planes and routes imply.
+        let day = self.day();
+        for i in 0..self.airlines.len() {
+            if !self.airlines[i].hubs.is_empty() { continue; }
+            let airport = self.airlines[i].home;
+            self.airlines[i].hubs.push(Hub { airport, level: 0 });
+            self.airlines[i].stage = self.planes.iter().filter(|p| p.airline == i).map(|p| p.kind.spec().stage).max().unwrap_or(0);
+            let mut no = 0;
+            for p in self.planes.iter_mut().filter(|p| p.airline == i) { no += 1; p.no = no; }
+            self.airlines[i].plane_no = no;
+            let mut seen = vec![AIRPORTS[self.airlines[i].home].country];
+            for r in self.routes.iter_mut().filter(|r| r.airline == i) {
+                r.carried = r.pax * day.saturating_sub(r.opened) as f64;
+                r.medal = mastery(r.carried);
+                self.airlines[i].flown += r.carried;
+                for c in [AIRPORTS[r.a].country, AIRPORTS[r.b].country] { if !seen.contains(&c) { seen.push(c); } }
+            }
+            self.airlines[i].visited = seen;
+        }
         self
     }
 
@@ -264,12 +355,18 @@ impl Game {
     }
     pub fn pick(&mut self, n: usize) -> usize { ((self.rand() * n as f64) as usize).min(n - 1) }
 
-    fn id(&mut self) -> u32 { self.next_id += 1; self.next_id }
+    pub fn id(&mut self) -> u32 { self.next_id += 1; self.next_id }
 
     pub fn post(&mut self, kind: &str, who: Option<usize>, text: String) {
         let (id, day) = (self.id(), self.day());
-        self.news.push(News { id, day, kind: kind.into(), who, text });
-        if self.news.len() > 80 { self.news.remove(0); }
+        self.news.push(News { id, day, kind: kind.into(), who, text, only: None });
+        if self.news.len() > 160 { self.news.remove(0); }
+    }
+    /// News for one airline's eyes only.
+    pub fn tell(&mut self, who: usize, kind: &str, text: String) {
+        if self.airlines[who].ai { return; }
+        self.post(kind, Some(who), text);
+        self.news.last_mut().unwrap().only = Some(who);
     }
 
     pub fn set_ai(&mut self, airline: usize, ai: bool) {
@@ -293,29 +390,30 @@ impl Game {
             *r = (*r + d).clamp(-100.0, 100.0);
         }
     }
-    fn bump(v: &mut f64, d: f64, lo: f64) { *v = (*v + d).clamp(lo, 100.0); }
+    pub fn bump(v: &mut f64, d: f64, lo: f64) { *v = (*v + d).clamp(lo, 100.0); }
 
     pub fn used_slots(&self, ap: usize) -> u32 {
-        (self.routes.iter().filter(|r| r.a == ap || r.b == ap).count()
+        // Airlines own the terminal at their hubs and need no slots there.
+        (self.routes.iter().filter(|r| (r.a == ap || r.b == ap) && self.hub(r.airline, ap).is_none()).count()
             + self.held.iter().filter(|h| h.airport == ap).count()
             + self.auctions.iter().filter(|a| a.airport == ap).count()) as u32
     }
     /// Airlines sharing at least one city pair with `x`.
     pub fn shared_pairs(&self, x: usize, y: usize) -> Vec<(usize, usize)> {
         self.routes.iter().filter(|r| r.airline == x)
-            .filter(|r| self.routes.iter().any(|s| s.airline == y && s.a == r.a && s.b == r.b))
+            .filter(|r| self.routes.iter().any(|s| s.airline == y && s.same(r.a, r.b, r.cargo)))
             .map(|r| (r.a, r.b)).collect()
     }
 
     pub fn slot_fee(&self, who: usize, ap: usize) -> f64 {
         let p = &AIRPORTS[ap];
         let crowd = self.used_slots(ap) as f64 / self.slots[ap] as f64;
-        p.size * 150e3 * (1.0 + 1.5 * crowd) * (1.0 - self.airlines[who].opinion[p.country] / 200.0)
+        p.size * 150e3 * (1.0 + 1.5 * crowd) * (1.0 - self.airlines[who].opinion[p.country] / 200.0) * if self.has(who, 3) { 0.7 } else { 1.0 }
     }
 
     pub fn credit(&self, who: usize) -> f64 {
         let fleet: f64 = self.planes.iter().filter(|p| p.airline == who).map(|p| p.kind.spec().price).sum();
-        (20e6 + 0.5 * fleet - self.airlines[who].debt).max(0.0)
+        (15e6 + 0.5 * fleet - self.airlines[who].debt).max(0.0)
     }
 
     pub fn resale(p: &Plane) -> f64 { p.kind.spec().price * (0.35 + 0.4 * p.cond / 100.0) }
@@ -329,11 +427,13 @@ impl Game {
 
     // ---- economy ----------------------------------------------------------
 
-    pub fn pool(&self, a: usize, b: usize) -> f64 {
+    /// People who want to fly a city pair today.
+    pub fn pool(&self, a: usize, b: usize) -> f64 { self.market(a, b, false) }
+    fn market(&self, a: usize, b: usize, cargo: bool) -> f64 {
         let d = self.day();
         if self.closed[a] > d || self.closed[b] > d { return 0.0; }
         let fest = if self.festive[a] > d || self.festive[b] > d { 1.6 } else { 1.0 };
-        demand(a, b) * fest * (1.0 + 0.15 * d as f64 / 365.0)
+        (if cargo { freight(a, b) } else { demand(a, b) }) * fest * (1.0 + 0.15 * d as f64 / 365.0)
     }
 
     /// How strongly an airline attracts passengers on a city pair, per root trip at the standard fare.
@@ -346,12 +446,13 @@ impl Game {
         }
         (0.4 + self.airlines[who].rep / 100.0) * (1.0 + 0.04 * own.min(6.0) + 0.08 * friends.min(4.0))
     }
-    fn pull(&self, who: usize, a: usize, b: usize, trips: f64, fare: f64) -> f64 {
-        self.appeal(who, a, b) * trips.sqrt() * fare_pull(fare)
+    fn pull(&self, who: usize, a: usize, b: usize, trips: f64, fare: f64, service: Service) -> f64 {
+        self.appeal(who, a, b) * trips.sqrt() * fare_pull(fare) * service.draw()
     }
+    fn trips(&self, who: usize, kind: Kind, km: f64) -> f64 { kind.trips(km) * if self.has(who, 0) { 1.05 } else { 1.0 } }
 
     fn fare_now(&self, r: &Route) -> f64 {
-        let war = self.routes.iter().any(|s| s.a == r.a && s.b == r.b && s.airline != r.airline && self.at_war(s.airline, r.airline));
+        let war = self.routes.iter().any(|s| s.rivals(r) && self.at_war(s.airline, r.airline));
         if war { r.fare.min(WAR_FARE) } else { r.fare }
     }
 
@@ -360,77 +461,105 @@ impl Game {
     }
 
     /// Daily cost of one plane flying a distance, including crew and parts.
-    fn plane_cost(&self, who: usize, kind: Kind, km: f64) -> f64 {
+    fn plane_cost(&self, who: usize, kind: Kind, km: f64, fuel: u32, tanks: u32) -> f64 {
         let s = kind.spec();
-        kind.trips(km) * 2.0 * km * s.burn * self.fuel_for(who) + s.upkeep * self.airlines[who].upkeep.cost()
+        let burn = s.burn * (1.0 - 0.06 * fuel as f64) * (1.0 + 0.02 * tanks as f64) * if self.has(who, 1) { 0.94 } else { 1.0 };
+        let upkeep = s.upkeep * self.airlines[who].upkeep.cost() * if self.has(who, 2) { 0.92 } else { 1.0 };
+        (self.trips(who, kind, km) * 2.0 * km * burn * self.fuel_for(who) + upkeep) * if kind.cargo() && self.has(who, 8) { 0.88 } else { 1.0 }
     }
 
     /// Expected extra profit per day from putting one more plane on a pair, for each of `KINDS`.
-    pub fn estimates(&self, who: usize, a: usize, b: usize) -> [f64; KINDS.len()] {
+    /// `plan` tries another fare and service; without one, a route keeps what it has.
+    pub fn estimates(&self, who: usize, a: usize, b: usize, cargo: bool, plan: Option<Plan>) -> [Estimate; KINDS.len()] {
         let (a, b) = (a.min(b), a.max(b));
         let km = distance(a, b);
-        let mine = self.routes.iter().find(|r| r.airline == who && r.a == a && r.b == b);
-        let (mut trips, mut seats, fare) = (0.0, 0.0, mine.map_or(1.0, |r| r.fare));
+        let mine = self.routes.iter().find(|r| r.airline == who && r.same(a, b, cargo));
+        let plan = plan.unwrap_or(mine.map_or(Plan { fare: 1.0, service: Service::Comfort }, |r| Plan { fare: r.fare, service: r.service }));
+        let (mut trips, mut seats, mut now, mut linked) = (0.0, 0.0, 0.0, 0.0);
         if let Some(r) = mine {
             for p in self.planes.iter().filter(|p| p.route == Some(r.id)) {
-                trips += p.kind.trips(km);
-                seats += p.kind.trips(km) * 2.0 * p.kind.spec().seats;
+                trips += self.trips(who, p.kind, km);
+                seats += self.trips(who, p.kind, km) * 2.0 * p.seats();
             }
+            linked = r.linked;
         }
-        let rivals: f64 = self.routes.iter().filter(|r| r.a == a && r.b == b && r.airline != who)
-            .map(|r| self.pull(r.airline, a, b, r.trips.max(1.0), self.fare_now(r))).sum();
-        let (appeal, pool) = (self.appeal(who, a, b) * fare_pull(fare), self.pool(a, b));
+        let rivals: f64 = self.routes.iter().filter(|r| r.airline != who && r.same(a, b, cargo))
+            .map(|r| self.pull(r.airline, a, b, r.trips.max(1.0), self.fare_now(r), if cargo { Service::Comfort } else { r.service })).sum();
+        let service = if cargo { Service::Comfort } else { plan.service };
+        let (draw, pool) = (self.appeal(who, a, b) * fare_pull(plan.fare) * service.draw(), self.market(a, b, cargo));
         let pax = |t: f64, s: f64| {
-            let p = appeal * t.sqrt();
+            let p = draw * t.sqrt();
             (pool * p / (p + rivals + OUTSIDE)).min(s)
         };
         let office = if mine.is_none() {
             let n = self.routes.iter().filter(|r| r.airline == who).count() as f64;
             (n + 1.0) * self.overhead(who, 1) - n * self.overhead(who, 0)
         } else { 0.0 };
-        let now = pax(trips, seats);
+        if trips > 0.0 { now = pax(trips, seats); }
+        let via = if cargo { (0.0, 0.0) } else { self.connections(who, a, b) };
+        let bonus = self.bonus(who, a, b, cargo, mine.map_or(0.0, |r| r.carried));
+        let (rate, handling) = if cargo { (freight_rate(km), 0.0) } else { (ref_fare(km), HANDLING) };
         KINDS.map(|k| {
-            let more = pax(trips + k.trips(km), seats + k.trips(km) * 2.0 * k.spec().seats) - now;
-            more * (ref_fare(km) * fare - 18.0) - self.plane_cost(who, k, km) - office
+            let s = k.spec();
+            if k.cargo() != cargo { return Estimate { profit: f64::NEG_INFINITY, pax: 0.0, load: 0.0, linked: 0.0 }; }
+            let flown = self.trips(who, k, km) * 2.0 * s.seats;
+            let local = pax(trips + self.trips(who, k, km), seats + flown);
+            let more = local - now;
+            let extra = (via.0 - linked).max(0.0).min((seats + flown - local - linked).max(0.0));
+            let via_pay = if via.0 > 0.0 { via.1 * extra / via.0 } else { 0.0 };
+            let serving = if cargo { 0.0 } else { flown * service.cost() };
+            Estimate {
+                profit: more * (rate * plan.fare * k.premium() - handling) * bonus + via_pay - serving - self.plane_cost(who, k, km, 0, 0) - office,
+                pax: local, load: ((local + linked + extra) / (seats + flown)).min(1.0), linked: linked + extra,
+            }
         })
     }
 
     /// Office cost per route per day, given the network size plus `extra` routes.
     fn overhead(&self, who: usize, extra: usize) -> f64 {
-        4e3 + 2.2e3 * (self.routes.iter().filter(|r| r.airline == who).count() + extra) as f64
+        3e3 + 2.8e3 * (self.routes.iter().filter(|r| r.airline == who).count() + extra) as f64
     }
 
     fn economy(&mut self, dt: f64) {
         let day = self.day();
         let n = self.airlines.len();
         let mut income = vec![0.0; n];
-        let mut seats = vec![0.0; self.routes.len()];
+        let m = self.routes.len();
+        let (mut seats, mut dear) = (vec![0.0; m], vec![0.0; m]);
         // Head office grows faster than the network: big airlines are clumsy.
         let mut cost: Vec<f64> = self.routes.iter().map(|r| self.overhead(r.airline, 0)).collect();
         let index: BTreeMap<u32, usize> = self.routes.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
         for r in &mut self.routes { r.trips = 0.0; }
-        for p in &self.planes {
+        // (plane, route, seats, trips) for everything in the air.
+        let mut flying = vec![];
+        for (k, p) in self.planes.iter().enumerate() {
             let idle = p.kind.spec().upkeep * 0.4;
             match p.route.and_then(|id| index.get(&id)) {
                 Some(&i) if p.ready <= day => {
-                    let km = distance(self.routes[i].a, self.routes[i].b);
-                    if self.pool(self.routes[i].a, self.routes[i].b) == 0.0 { cost[i] += idle; continue; }
-                    self.routes[i].trips += p.kind.trips(km);
-                    seats[i] += p.kind.trips(km) * 2.0 * p.kind.spec().seats;
-                    cost[i] += self.plane_cost(p.airline, p.kind, km);
+                    let r = &self.routes[i];
+                    let km = distance(r.a, r.b);
+                    if self.pool(r.a, r.b) == 0.0 { cost[i] += idle; continue; }
+                    let trips = self.trips(p.airline, p.kind, km);
+                    let s = trips * 2.0 * p.seats();
+                    cost[i] += self.plane_cost(p.airline, p.kind, km, p.fuel, p.tanks) + if r.cargo { 0.0 } else { s * r.service.cost() };
+                    self.routes[i].trips += trips;
+                    seats[i] += s;
+                    dear[i] += s * p.cabin.fare() * p.kind.premium();
+                    flying.push((k, i, s, trips));
                 }
                 Some(&i) => cost[i] += idle,
                 None => income[p.airline] -= idle,
             }
         }
-        let mut pairs: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
-        for (i, r) in self.routes.iter().enumerate() { pairs.entry((r.a, r.b)).or_default().push(i); }
-        for ((a, b), list) in pairs {
-            let pool = self.pool(a, b);
+        let mut pairs: BTreeMap<(usize, usize, bool), Vec<usize>> = BTreeMap::new();
+        for (i, r) in self.routes.iter().enumerate() { pairs.entry((r.a, r.b, r.cargo)).or_default().push(i); }
+        let mut profits = vec![0.0; m];
+        for ((a, b, cargo), list) in pairs {
+            let pool = self.market(a, b, cargo);
             let fares: Vec<f64> = list.iter().map(|&i| self.fare_now(&self.routes[i])).collect();
             let pulls: Vec<f64> = list.iter().zip(&fares).map(|(&i, &f)| {
                 let r = &self.routes[i];
-                if r.trips > 0.0 { self.pull(r.airline, a, b, r.trips, f) } else { 0.0 }
+                if r.trips > 0.0 { self.pull(r.airline, a, b, r.trips, f, if cargo { Service::Comfort } else { r.service }) } else { 0.0 }
             }).collect();
             let total: f64 = pulls.iter().sum::<f64>() + OUTSIDE;
             let mut pax: Vec<f64> = list.iter().zip(&pulls).map(|(&i, p)| (pool * p / total).min(seats[i])).collect();
@@ -441,15 +570,31 @@ impl Game {
                 let s = seats[list[k]];
                 if pax[k] < s { pax[k] = (pax[k] + spill * pulls[k] / open).min(s); }
             }
-            let fare0 = ref_fare(distance(a, b));
+            let km = distance(a, b);
+            let (rate, handling) = if cargo { (freight_rate(km), 0.0) } else { (ref_fare(km), HANDLING) };
             for (k, &i) in list.iter().enumerate() {
-                let profit = pax[k] * (fare0 * fares[k] - 18.0) - cost[i];
+                let r = &self.routes[i];
+                let bonus = self.bonus(r.airline, a, b, cargo, r.carried);
+                let cabin = if seats[i] > 0.0 { dear[i] / seats[i] } else { 1.0 };
+                // Connecting travellers take whatever seats are left.
+                let linked = r.via.min(seats[i] - pax[k]).max(0.0);
+                let via_pay = if r.via > 0.0 { r.via_pay * linked / r.via } else { 0.0 };
+                let profit = (pax[k] * (rate * fares[k] * cabin - handling)) * bonus + via_pay - cost[i];
+                profits[i] = profit;
                 let r = &mut self.routes[i];
                 r.pax = pax[k];
-                r.load = if seats[i] > 0.0 { pax[k] / seats[i] } else { 0.0 };
+                r.linked = linked;
+                r.seats = seats[i];
+                r.load = if seats[i] > 0.0 { (pax[k] + linked) / seats[i] } else { 0.0 };
                 r.profit += (profit - r.profit) * (dt * 0.2).min(1.0);
+                r.carried += (pax[k] + linked) * dt;
                 income[r.airline] += profit;
+                if !cargo { self.airlines[r.airline].flown += (pax[k] + linked) * dt; }
             }
+        }
+        for (k, i, s, trips) in flying {
+            self.planes[k].flights += trips * 2.0 * dt;
+            self.planes[k].earned += profits[i] * s / seats[i] * dt;
         }
         for (i, a) in self.airlines.iter_mut().enumerate() {
             let net = income[i] - a.debt * 0.10 / 365.0;
@@ -475,8 +620,13 @@ impl Game {
         // Standing orders: match the cheapest rival, floor at 70%.
         for i in 0..self.routes.len() {
             let r = &self.routes[i];
+            if r.auto && day >= r.opened + 5 && r.trips > 0.0 {
+                let step = if r.load > 0.95 { 0.02 } else if r.load < 0.78 { -0.02 } else { 0.0 };
+                self.routes[i].fare = (r.fare + step).clamp(0.75, 1.5);
+                continue;
+            }
             if !r.matching { continue; }
-            let low = self.routes.iter().filter(|s| s.airline != r.airline && s.a == r.a && s.b == r.b)
+            let low = self.routes.iter().filter(|s| s.rivals(r))
                 .map(|s| self.fare_now(s)).fold(f64::INFINITY, f64::min);
             if low.is_finite() { self.routes[i].fare = low.clamp(0.7, 1.6); }
         }
@@ -485,10 +635,14 @@ impl Game {
         self.politics();
 
         for i in 0..self.airlines.len() {
+            let (mut weight, mut care) = (0.0, 0.0);
+            for r in self.routes.iter().filter(|r| r.airline == i && !r.cargo) { weight += r.seats; care += r.seats * r.service.rating(); }
+            let cabins: Vec<f64> = self.planes.iter().filter(|p| p.airline == i && !p.kind.cargo() && p.route.is_some()).map(|p| p.cabin.rating()).collect();
+            let care = if weight > 0.0 { care / weight } else { 0.0 } + cabins.iter().sum::<f64>() / cabins.len().max(1) as f64;
             let ids: Vec<f64> = self.planes.iter().filter(|p| p.airline == i).map(|p| p.cond).collect();
             let a = &mut self.airlines[i];
             let cond = if ids.is_empty() { 70.0 } else { ids.iter().sum::<f64>() / ids.len() as f64 };
-            a.rep += (20.0 + 0.45 * cond + 0.12 * a.trust - a.rep) * 0.012;
+            a.rep += ((20.0 + 0.45 * cond + 0.12 * a.trust + care).min(100.0) - a.rep) * 0.012;
             a.trust = (a.trust + 0.05).min(100.0);
             a.red_days = if a.cash < 0.0 { a.red_days + 1 } else { 0 };
             for r in &mut a.relation { *r *= 0.996; }
@@ -504,6 +658,7 @@ impl Game {
         self.offers.retain(|o| o.expires > day);
         self.held.retain(|h| h.expires > day);
         self.close_auctions();
+        self.grow();
         self.world_events();
         self.cards();
         crate::ai::run(self);
@@ -555,6 +710,7 @@ impl Game {
         for r in &self.routes {
             let (x, y) = (AIRPORTS[r.a].country, AIRPORTS[r.b].country);
             for c in if x == y { vec![x] } else { vec![x, y] } {
+                if r.cargo { continue; }
                 total[c] += r.pax;
                 routes[c] += 1;
                 mine[r.airline][c] += r.pax;
@@ -565,10 +721,12 @@ impl Game {
             for c in 0..n {
                 let share = if total[c] > 0.0 { mine[i][c] / total[c] } else { 0.0 };
                 let a = &mut self.airlines[i];
+                // A country expects its own airline to be big.
+                let limit = if c == home { 0.75 } else { HEAT_SHARE };
                 // Good service slowly wins a country over; neglect fades to neutral.
-                let goal = if c == home { 30.0 } else { 0.0 } + if share > 0.0 { (a.rep - 45.0) * 0.8 } else { 0.0 };
+                let goal = if c == home { 30.0 } else { 0.0 } + if a.done.contains(&11) { 12.0 } else { 0.0 } + if share > 0.0 { (a.rep - 45.0) * 0.8 } else { 0.0 };
                 a.opinion[c] += (goal - a.opinion[c]) * 0.008;
-                let d = if routes[c] >= 5 && share > HEAT_SHARE { (share - HEAT_SHARE) * 3.0 } else { -0.4 };
+                let d = if routes[c] >= 5 && share > limit { (share - limit) * 3.0 * if a.done.contains(&10) { 0.5 } else { 1.0 } } else { -0.4 };
                 Self::bump(&mut a.heat[c], d, 0.0);
                 if a.heat[c] >= 100.0 { self.antitrust(i, c); }
             }
@@ -614,7 +772,7 @@ impl Game {
     /// Close a route. Planes go idle; a slot freed at a full airport is auctioned.
     fn drop_route(&mut self, id: u32) {
         let Some(k) = self.routes.iter().position(|r| r.id == id) else { return };
-        let full: Vec<usize> = [self.routes[k].a, self.routes[k].b].into_iter().filter(|&ap| self.used_slots(ap) >= self.slots[ap]).collect();
+        let full: Vec<usize> = [self.routes[k].a, self.routes[k].b].into_iter().filter(|&ap| self.hub(self.routes[k].airline, ap).is_none() && self.used_slots(ap) >= self.slots[ap]).collect();
         self.routes.remove(k);
         for p in &mut self.planes { if p.route == Some(id) { p.route = None; } }
         for ap in full { self.open_auction(ap); }
@@ -773,11 +931,12 @@ impl Game {
     // ---- commands ---------------------------------------------------------
 
     /// Can `who` start flying this pair? Returns the total slot fee.
-    pub fn check_open(&self, who: usize, a: usize, b: usize) -> Res<f64> {
+    pub fn check_open(&self, who: usize, a: usize, b: usize, cargo: bool) -> Res<f64> {
         let (a, b) = (a.min(b), a.max(b));
         if a == b { return Err("Pick two different airports".into()); }
-        if self.routes.iter().any(|r| r.airline == who && r.a == a && r.b == b) { return Err("You already fly this".into()); }
-        for r in self.routes.iter().filter(|r| r.a == a && r.b == b && r.airline != who) {
+        if self.routes.iter().any(|r| r.airline == who && r.same(a, b, cargo)) { return Err("You already fly this".into()); }
+        if self.hub(who, a).is_none() && self.hub(who, b).is_none() { return Err("Routes start from your hubs".into()); }
+        for r in self.routes.iter().filter(|r| r.airline != who && r.same(a, b, cargo)) {
             if self.has_pact(who, r.airline, Deal::NonCompete) {
                 return Err(format!("Your non-compete with {} covers this route. Break it first", self.airlines[r.airline].name));
             }
@@ -786,7 +945,7 @@ impl Game {
         for ap in [a, b] {
             let c = AIRPORTS[ap].country;
             if self.airlines[who].opinion[c] <= BAN { return Err(format!("{} has banned you from new routes", COUNTRIES[c])); }
-            if self.held.iter().any(|h| h.airport == ap && h.airline == who) { continue; }
+            if self.hub(who, ap).is_some() || self.held.iter().any(|h| h.airport == ap && h.airline == who) { continue; }
             if self.used_slots(ap) >= self.slots[ap] { return Err(format!("{} has no free slots", AIRPORTS[ap].code)); }
             fee += self.slot_fee(who, ap);
         }
@@ -797,20 +956,37 @@ impl Game {
         self.routes.iter().position(|r| r.id == id && r.airline == who).ok_or("That isn't your route".into())
     }
 
-    /// Put an idle plane on a route, or buy one if none is idle.
-    fn station(&mut self, who: usize, route: u32, kind: Kind) {
-        if let Some(p) = self.planes.iter_mut().find(|p| p.airline == who && p.kind == kind && p.route.is_none()) {
-            p.route = Some(route);
-            return;
-        }
+    /// A parked plane of this kind that can cover `km`.
+    fn parked(&self, who: usize, kind: Kind, km: f64) -> Option<usize> {
+        self.planes.iter().position(|p| p.airline == who && p.kind == kind && p.route.is_none() && p.range() >= km)
+    }
+    /// Put a parked plane on a route, or buy one if none will do.
+    fn station(&mut self, who: usize, route: u32, kind: Kind, km: f64) {
+        if let Some(k) = self.parked(who, kind, km) { self.planes[k].route = Some(route); return; }
         self.airlines[who].cash -= kind.spec().price;
-        let (id, ready) = (self.id(), self.day() + 6);
-        self.planes.push(Plane { id, airline: who, kind, cond: 95.0, route: Some(route), ready });
+        let ready = self.day() + 6;
+        self.deliver(who, kind, Some(route), 95.0, ready);
     }
-    pub fn plane_price(&self, who: usize, kind: Kind) -> f64 {
-        if self.planes.iter().any(|p| p.airline == who && p.kind == kind && p.route.is_none()) { 0.0 } else { kind.spec().price }
+    fn deliver(&mut self, who: usize, kind: Kind, route: Option<u32>, cond: f64, ready: u32) {
+        let id = self.id();
+        self.airlines[who].plane_no += 1;
+        let no = self.airlines[who].plane_no;
+        self.planes.push(Plane { id, airline: who, kind, cond, route, ready, no, fuel: 0, tanks: 0, cabin: Cabin::Balanced, flights: 0.0, earned: 0.0 });
     }
-    fn afford(&self, who: usize, cost: f64) -> Res {
+    pub fn plane_price(&self, who: usize, kind: Kind, km: f64) -> f64 {
+        if self.parked(who, kind, km).is_some() { 0.0 } else { kind.spec().price }
+    }
+    /// Can this kind of plane be put on a route this long? Parked ones count even if they're no longer sold to you.
+    pub fn check_kind(&self, who: usize, kind: Kind, km: f64) -> Res {
+        if self.parked(who, kind, km).is_some() { return Ok(()); }
+        if km > kind.spec().range { return Err(format!("The {} can't fly that far", kind.spec().name)); }
+        self.unlocked(who, kind)
+    }
+    pub fn unlocked(&self, who: usize, kind: Kind) -> Res {
+        let s = kind.spec();
+        if s.stage > self.stage(who) { Err(format!("The {} unlocks at the {} stage", s.name, STAGES[s.stage])) } else { Ok(()) }
+    }
+    pub fn afford(&self, who: usize, cost: f64) -> Res {
         if cost > self.airlines[who].cash { Err(format!("You're {} short", money(cost - self.airlines[who].cash))) } else { Ok(()) }
     }
     /// The loan that covers `cost` with $1M to spare: 0 if none is needed, None if the bank refuses.
@@ -824,9 +1000,6 @@ impl Game {
         self.airlines[who].cash += loan;
         self.airlines[who].debt += loan;
         Ok(())
-    }
-    fn in_range(kind: Kind, a: usize, b: usize) -> Res {
-        if distance(a, b) > kind.spec().range { Err(format!("The {} can't fly that far", kind.spec().name)) } else { Ok(()) }
     }
     fn rival(&self, who: usize, other: usize) -> Res {
         if other == who || other >= self.airlines.len() { Err("No such rival".into()) } else { Ok(()) }
@@ -843,50 +1016,90 @@ impl Game {
     fn execute(&mut self, who: usize, cmd: &Command) -> Res {
         let day = self.day();
         match *cmd {
-            Command::OpenRoute { ref a, ref b, kind, borrow } => {
+            Command::OpenRoute { ref a, ref b, kind, borrow, fare, service } => {
                 let find = |c: &str| airport(c).ok_or(format!("Unknown airport {c}"));
                 let (a, b) = (find(a)?, find(b)?);
                 let (a, b) = (a.min(b), a.max(b));
-                let fee = self.check_open(who, a, b)?;
-                Self::in_range(kind, a, b)?;
-                self.fund(who, fee + self.plane_price(who, kind), borrow)?;
+                let (km, cargo) = (distance(a, b), kind.cargo());
+                let fee = self.check_open(who, a, b, cargo)?;
+                self.check_kind(who, kind, km)?;
+                self.fund(who, fee + self.plane_price(who, kind, km), borrow)?;
                 self.airlines[who].cash -= fee;
                 for ap in [a, b] {
+                    if self.hub(who, ap).is_some() { continue; }
                     if let Some(k) = self.held.iter().position(|h| h.airport == ap && h.airline == who) { self.held.remove(k); }
                 }
-                let rivals: Vec<usize> = self.routes.iter().filter(|r| r.a == a && r.b == b).map(|r| r.airline).collect();
+                let rivals: Vec<usize> = self.routes.iter().filter(|r| r.same(a, b, cargo)).map(|r| r.airline).collect();
                 let id = self.id();
-                self.routes.push(Route { id, airline: who, a, b, fare: 1.0, matching: false, opened: day, trips: 0.0, pax: 0.0, load: 0.0, profit: 0.0 });
-                self.station(who, id, kind);
+                self.routes.push(Route { id, airline: who, a, b, fare: fare.unwrap_or(1.0).clamp(0.5, 1.6), matching: false, opened: day, trips: 0.0, pax: 0.0, load: 0.0, profit: 0.0,
+                    cargo, service, auto: false, carried: 0.0, medal: 0, seats: 0.0, via: 0.0, via_pay: 0.0, linked: 0.0 });
+                self.station(who, id, kind, km);
+                for c in [AIRPORTS[a].country, AIRPORTS[b].country] { if !self.airlines[who].visited.contains(&c) { self.airlines[who].visited.push(c); } }
                 for &r in &rivals { self.relate(who, r, -12.0); }
-                let mut t = format!("{} opens {}–{}", self.airlines[who].name, AIRPORTS[a].code, AIRPORTS[b].code);
+                let mut t = format!("{} opens {}–{}{}", self.airlines[who].name, AIRPORTS[a].code, AIRPORTS[b].code, if cargo { " for freight" } else { "" });
                 if let Some(&r) = rivals.first() { t += &format!(", straight into {}'s territory", self.airlines[r].name); }
                 self.post("route", Some(who), t + ".");
             }
             Command::CloseRoute { route } => { self.own_route(who, route)?; self.drop_route(route); }
             Command::AddPlane { route, kind, borrow } => {
                 let r = &self.routes[self.own_route(who, route)?];
-                Self::in_range(kind, r.a, r.b)?;
-                self.fund(who, self.plane_price(who, kind), borrow)?;
-                self.station(who, route, kind);
+                if kind.cargo() != r.cargo { return Err(if r.cargo { "This is a freight route" } else { "Freighters need a freight route" }.into()); }
+                let km = distance(r.a, r.b);
+                self.check_kind(who, kind, km)?;
+                self.fund(who, self.plane_price(who, kind, km), borrow)?;
+                self.station(who, route, kind, km);
             }
             Command::RemovePlane { route } => {
                 self.own_route(who, route)?;
                 if self.planes.iter().filter(|p| p.route == Some(route)).count() < 2 { return Err("Last plane: close the route instead".into()); }
                 self.planes.iter_mut().rev().find(|p| p.route == Some(route)).unwrap().route = None;
             }
-            Command::SellPlane { kind } => {
-                let k = self.planes.iter().position(|p| p.airline == who && p.kind == kind && p.route.is_none() && p.ready <= day)
+            Command::SellPlane { kind, plane } => {
+                let k = self.planes.iter().position(|p| p.airline == who && p.route.is_none() && p.ready <= day && plane.map_or(p.kind == kind, |id| p.id == id))
                     .ok_or("No idle plane of that type")?;
                 let p = self.planes.remove(k);
                 self.airlines[who].cash += Self::resale(&p);
             }
+            Command::BuyPlanes { kind, count, borrow } => {
+                if !(1..=20).contains(&count) { return Err("Buy 1 to 20 planes at a time".into()); }
+                self.unlocked(who, kind)?;
+                let cost = kind.spec().price * count as f64;
+                self.fund(who, cost, borrow)?;
+                self.airlines[who].cash -= cost;
+                for _ in 0..count { self.deliver(who, kind, None, 95.0, day + 6); }
+            }
+            Command::Assign { plane, route } => {
+                let k = self.planes.iter().position(|p| p.id == plane && p.airline == who).ok_or("That isn't your plane")?;
+                let p = &self.planes[k];
+                if p.route == route { return Err("It's already there".into()); }
+                if let Some(id) = route {
+                    let r = &self.routes[self.own_route(who, id)?];
+                    if p.kind.cargo() != r.cargo { return Err(if r.cargo { "This is a freight route" } else { "Freighters need a freight route" }.into()); }
+                    if distance(r.a, r.b) > p.range() { return Err("It can't fly that far".into()); }
+                }
+                if let Some(old) = p.route && self.planes.iter().filter(|p| p.route == Some(old)).count() < 2 { return Err("It's the only plane on its route. Close the route instead".into()); }
+                self.planes[k].route = route;
+                if route.is_some() { self.planes[k].ready = self.planes[k].ready.max(day + 1); }
+            }
+            Command::Upgrade { ref planes, what } => self.upgrade_planes(who, planes, what)?,
+            Command::SetService { route, service } => { let k = self.own_route(who, route)?; self.routes[k].service = service; }
+            Command::SetAuto { route, on } => {
+                if !self.has(who, 4) { return Err("Research Route strategy first".into()); }
+                let k = self.own_route(who, route)?;
+                self.routes[k].auto = on;
+                if on { self.routes[k].matching = false; }
+            }
+            Command::OpenHub { ref airport } => self.open_hub(who, crate::world::airport(airport).ok_or("Unknown airport")?)?,
+            Command::UpgradeHub { ref airport } => self.upgrade_hub(who, crate::world::airport(airport).ok_or("Unknown airport")?)?,
+            Command::Research { topic } => self.research(who, topic)?,
+            Command::Contract { id, accept } => self.answer_contract(who, id, accept)?,
             Command::SetFare { route, fare } => {
                 let k = self.own_route(who, route)?;
                 self.routes[k].fare = fare.clamp(0.5, 1.6);
                 self.routes[k].matching = false;
+                self.routes[k].auto = false;
             }
-            Command::SetMatch { route, on } => { let k = self.own_route(who, route)?; self.routes[k].matching = on; }
+            Command::SetMatch { route, on } => { let k = self.own_route(who, route)?; self.routes[k].matching = on; if on { self.routes[k].auto = false; } }
             Command::SetUpkeep { level } => self.airlines[who].upkeep = level,
             Command::Borrow { amount } => {
                 if amount <= 0.0 { return Err("Amount must be positive".into()); }
@@ -959,6 +1172,7 @@ impl Game {
             Command::Bid { ref airport, amount } => {
                 let ap = crate::world::airport(airport).ok_or("Unknown airport")?;
                 let k = self.auctions.iter().position(|a| a.airport == ap).ok_or("No auction there")?;
+                if self.hub(who, ap).is_some() { return Err("It's your hub: you don't need slots there".into()); }
                 let old = self.auctions[k].clone();
                 if old.leader == Some(who) { return Err("You're already winning".into()); }
                 let min = if old.leader.is_some() { old.bid * 1.1 } else { old.bid };
@@ -979,7 +1193,8 @@ impl Game {
                 let a = &mut self.airlines[who];
                 a.cash -= 2e6;
                 a.lobby_ready[country] = day + 30;
-                Self::bump(&mut a.opinion[country], 14.0, -100.0);
+                let charm = if a.done.contains(&9) { 21.0 } else { 14.0 };
+                Self::bump(&mut a.opinion[country], charm, -100.0);
                 Self::bump(&mut a.heat[country], -12.0, 0.0);
             }
             Command::Choose { option } => self.choose(who, option)?,
@@ -1006,7 +1221,7 @@ impl Game {
     /// The airline carrying the most passengers in a country.
     fn leader(&self, country: usize) -> Option<usize> {
         let mut pax = vec![0.0; self.airlines.len()];
-        for r in self.routes.iter().filter(|r| AIRPORTS[r.a].country == country || AIRPORTS[r.b].country == country) { pax[r.airline] += r.pax; }
+        for r in self.routes.iter().filter(|r| !r.cargo).filter(|r| AIRPORTS[r.a].country == country || AIRPORTS[r.b].country == country) { pax[r.airline] += r.pax; }
         (0..pax.len()).filter(|&i| pax[i] > 0.0).max_by(|&x, &y| pax[x].total_cmp(&pax[y]))
     }
 
@@ -1017,10 +1232,11 @@ impl Game {
         let day = self.day();
         json!({
             "me": me, "day": day, "time": self.steps as f64 / STEPS_PER_DAY as f64, "days": GAME_DAYS, "finished": self.finished,
-            "fuel": self.fuel,
+            "fuel": self.fuel, "growth": self.growth_view(me),
+            "fleet": self.planes.iter().filter(|p| p.airline == me).map(|p| self.plane_view(p)).collect::<Vec<_>>(),
             "airports": (0..AIRPORTS.len()).map(|i| json!({
                 "slots": self.slots[i], "used": self.used_slots(i), "closed": self.closed[i].saturating_sub(day),
-                "festive": self.festive[i].saturating_sub(day), "fee": self.slot_fee(me, i),
+                "festive": self.festive[i].saturating_sub(day), "fee": if self.hub(me, i).is_some() { 0.0 } else { self.slot_fee(me, i) },
                 "held": self.held.iter().filter(|h| h.airport == i && h.airline == me).count(),
             })).collect::<Vec<_>>(),
             "countries": (0..COUNTRIES.len()).map(|i| json!({
@@ -1029,7 +1245,7 @@ impl Game {
             })).collect::<Vec<_>>(),
             "airlines": self.airlines.iter().enumerate().map(|(i, a)| json!({
                 "name": a.name, "code": a.code(), "color": a.color, "home": a.home, "value": self.value(i), "rep": a.rep, "trust": a.trust,
-                "relation": a.relation[me], "war": self.at_war(me, i), "truce": self.truce(me, i),
+                "relation": a.relation[me], "stage": a.stage, "hubs": a.hubs.iter().map(|h| h.airport).collect::<Vec<_>>(), "routes": self.routes.iter().filter(|r| r.airline == i).count(), "planes": self.planes.iter().filter(|p| p.airline == i).count(), "war": self.at_war(me, i), "truce": self.truce(me, i),
                 "codeshare": self.has_pact(me, i, Deal::Codeshare), "non_compete": self.has_pact(me, i, Deal::NonCompete),
                 "shared": if i == me { 0 } else { self.shared_pairs(me, i).len() },
                 "pending": self.offers.iter().filter(|o| o.from == me && o.to == i).map(|o| o.deal).collect::<Vec<_>>(),
@@ -1038,23 +1254,23 @@ impl Game {
                 "cash": self.airlines[me].cash, "debt": self.airlines[me].debt, "net": self.airlines[me].net, "credit": self.credit(me),
                 "upkeep": self.airlines[me].upkeep, "red_days": self.airlines[me].red_days,
                 "cheap_fuel": self.airlines[me].cheap_fuel_until.saturating_sub(day), "card": self.airlines[me].card,
-                "idle": KINDS.map(|k| self.planes.iter().filter(|p| p.airline == me && p.kind == k && p.route.is_none()).count()),
             },
             "routes": self.routes.iter().map(|r| {
                 let planes: Vec<&Plane> = self.planes.iter().filter(|p| p.route == Some(r.id)).collect();
                 let mut v = json!({
-                    "id": r.id, "airline": r.airline, "a": r.a, "b": r.b, "fare": self.fare_now(r), "set_fare": r.fare, "price": ref_fare(distance(r.a, r.b)) * self.fare_now(r),
+                    "id": r.id, "airline": r.airline, "a": r.a, "b": r.b, "fare": self.fare_now(r), "set_fare": r.fare, "price": if r.cargo { freight_rate(distance(r.a, r.b)) } else { ref_fare(distance(r.a, r.b)) } * self.fare_now(r),
+                    "cargo": r.cargo, "service": r.service, "linked": r.linked, "carried": r.carried, "medal": if r.cargo { 0 } else { mastery(r.carried) }, "trips": r.trips,
                     "load": r.load, "pax": r.pax, "km": distance(r.a, r.b), "opened": r.opened,
                     "planes": planes.iter().map(|p| json!({"id": p.id, "kind": p.kind, "ready_in": p.ready.saturating_sub(day), "cond": p.cond})).collect::<Vec<_>>(),
                 });
                 // Rivals' books are private.
-                if r.airline == me { v["profit"] = json!(r.profit); v["matching"] = json!(r.matching); v["advice"] = json!(self.advice(r)); }
+                if r.airline == me { v["profit"] = json!(r.profit); v["matching"] = json!(r.matching); v["advice"] = json!(self.advice(r)); v["auto"] = json!(r.auto); v["seats"] = json!(r.seats); }
                 v
             }).collect::<Vec<_>>(),
             "wars": self.wars.iter().map(|w| json!([w.a, w.b, w.ends - day])).collect::<Vec<_>>(),
             "offers": self.offers.iter().filter(|o| o.to == me).collect::<Vec<_>>(),
             "auctions": self.auctions.iter().map(|a| json!({"airport": a.airport, "bid": a.bid, "leader": a.leader, "ends_in": a.ends - day})).collect::<Vec<_>>(),
-            "news": self.news.iter().rev().take(30).collect::<Vec<_>>(),
+            "news": self.news.iter().rev().filter(|n| n.only.is_none_or(|w| w == me)).take(40).collect::<Vec<_>>(),
         })
     }
 
@@ -1067,8 +1283,8 @@ impl Game {
         let next = self.planes.iter().filter(|p| p.route == Some(r.id)).map(|p| p.ready.saturating_sub(day)).min().unwrap_or(0);
         if next > 0 { return Some(format!("No plane flying yet. The next one is ready in {next} days.")); }
         if r.trips == 0.0 || day < r.opened + 3 { return Some("Just getting started. Give it a few days.".into()); }
-        let price = |fare: f64| ref_fare(distance(r.a, r.b)) * fare;
-        let foes: Vec<&Route> = self.routes.iter().filter(|s| s.a == r.a && s.b == r.b && s.airline != r.airline).collect();
+        let price = |fare: f64| if r.cargo { freight_rate(distance(r.a, r.b)) } else { ref_fare(distance(r.a, r.b)) } * fare;
+        let foes: Vec<&Route> = self.routes.iter().filter(|s| s.rivals(r)).collect();
         if let Some(f) = foes.iter().find(|f| self.at_war(f.airline, r.airline)) {
             return Some(format!("Your fare war with {} holds tickets down to ${:.0} here.", self.airlines[f.airline].name, price(self.fare_now(r))));
         }
@@ -1078,71 +1294,75 @@ impl Game {
                 Some(f) if f.fare < r.fare * 0.97 => format!("{} undercuts you: ${:.0} against your ${:.0}. Lower your fare or match theirs.", self.airlines[f.airline].name, price(f.fare), price(r.fare)),
                 Some(f) => format!("{} is taking passengers here. Cut the fare, or find a codeshare partner.", self.airlines[f.airline].name),
                 None if r.fare > 1.1 => "Too pricey: people are staying home. Try a lower fare.".into(),
+                None if r.cargo => format!("Only about {:.0} tonnes a day go this way. Try a smaller freighter.", self.market(r.a, r.b, true)),
                 None => format!("Only about {:.0} people a day make this trip, and you fly {:.0} seats. Try a smaller plane.", self.pool(r.a, r.b), r.pax / r.load.max(0.01)),
             });
         }
         if r.profit < 0.0 {
-            return Some(if r.fare < 0.95 { format!("Busy, but ${:.0} a ticket doesn't cover the costs. Raise the fare.", price(r.fare)) }
+            return Some(if r.fare < 0.95 { format!("Busy, but ${:.0} each doesn't cover the costs. Raise the fare.", price(r.fare)) }
                 else if self.fuel > 1.25 { "Fuel is expensive right now, and it's eating the profit.".into() }
                 else { "The plane costs more to run than the tickets bring in. Try a higher fare or a different plane.".into() });
         }
         if r.load > 0.97 {
             let km = distance(r.a, r.b);
-            let room = KINDS.iter().zip(self.estimates(r.airline, r.a, r.b)).any(|(k, gain)| gain > 0.0 && km <= k.spec().range);
-            return Some(if room { "Every seat is sold. Add a plane or raise the fare." } else { "Every seat is sold, but there aren't enough people for another plane. Raise the fare." }.into());
+            let room = KINDS.iter().zip(self.estimates(r.airline, r.a, r.b, r.cargo, None)).any(|(&k, e)| e.profit > 0.0 && self.check_kind(r.airline, k, km).is_ok());
+            return Some(if room { if r.cargo { "Every tonne of space is sold. Add a freighter or raise the rate." } else { "Every seat is sold. Add a plane or raise the fare." } } else { "Full, but there isn't enough demand for another plane. Raise the fare." }.into());
         }
         None
     }
 
     /// The best few investments within reach, for players who ask where to fly.
     pub fn ideas(&self, who: usize) -> Value {
-        let mut bases = vec![self.airlines[who].home];
-        for r in self.routes.iter().filter(|r| r.airline == who) {
-            for ap in [r.a, r.b] { if !bases.contains(&ap) { bases.push(ap); } }
-        }
-        let mut found: BTreeMap<(usize, usize), (f64, Value)> = BTreeMap::new();
-        for &base in &bases {
+        let mut found: BTreeMap<(usize, usize, bool), (f64, Value)> = BTreeMap::new();
+        for h in &self.airlines[who].hubs {
             for other in 0..AIRPORTS.len() {
-                let (a, b) = (base.min(other), base.max(other));
-                if a == b || found.contains_key(&(a, b)) || demand(a, b) * ref_fare(distance(a, b)) < 20e3 { continue; }
-                let mine = self.routes.iter().find(|r| r.airline == who && r.a == a && r.b == b);
-                // Only grow a route that is already full with everything delivered.
-                if mine.is_some_and(|r| r.load < 0.85 || self.planes.iter().any(|p| p.route == Some(r.id) && p.ready > self.day())) { continue; }
-                let Ok(fee) = (if mine.is_some() { Ok(0.0) } else { self.check_open(who, a, b) }) else { continue };
-                for (k, profit) in KINDS.into_iter().zip(self.estimates(who, a, b)) {
-                    if distance(a, b) > k.spec().range { continue; }
-                    let cost = fee + self.plane_price(who, k);
-                    let Some(loan) = self.loan_for(who, cost) else { continue };
-                    if profit < 10e3 { continue; }
-                    let score = profit / (cost + 10e6) * if loan > 0.0 { 0.8 } else { 1.0 };
-                    if found.get(&(a, b)).is_none_or(|f| score > f.0) {
-                        let rivals = self.routes.iter().filter(|r| r.a == a && r.b == b && r.airline != who).count();
-                        found.insert((a, b), (score, json!({"a": a, "b": b, "route": mine.map(|r| r.id), "kind": k, "name": k.spec().name,
-                            "profit": profit, "cost": cost, "loan": loan, "rivals": rivals})));
+                let (a, b) = (h.airport.min(other), h.airport.max(other));
+                if a == b || demand(a, b) * ref_fare(distance(a, b)) < 14e3 { continue; }
+                for cargo in [false, true] {
+                    if found.contains_key(&(a, b, cargo)) || cargo && self.stage(who) < 3 { continue; }
+                    let mine = self.routes.iter().find(|r| r.airline == who && r.same(a, b, cargo));
+                    // Only grow a route that is already full with everything delivered.
+                    if mine.is_some_and(|r| r.load < 0.85 || self.planes.iter().any(|p| p.route == Some(r.id) && p.ready > self.day())) { continue; }
+                    let Ok(fee) = (if mine.is_some() { Ok(0.0) } else { self.check_open(who, a, b, cargo) }) else { continue };
+                    let km = distance(a, b);
+                    for (k, e) in KINDS.into_iter().zip(self.estimates(who, a, b, cargo, None)) {
+                        if e.profit < 3e3 || self.check_kind(who, k, km).is_err() { continue; }
+                        let cost = fee + self.plane_price(who, k, km);
+                        let Some(loan) = self.loan_for(who, cost) else { continue };
+                        let score = e.profit / (cost + 8e6) * if loan > 0.0 { 0.8 } else { 1.0 };
+                        if found.get(&(a, b, cargo)).is_none_or(|f| score > f.0) {
+                            let rivals = self.routes.iter().filter(|r| r.airline != who && r.same(a, b, cargo)).count();
+                            found.insert((a, b, cargo), (score, json!({"a": a, "b": b, "hub": h.airport, "cargo": cargo, "route": mine.map(|r| r.id), "kind": k, "name": k.spec().name,
+                                "profit": e.profit, "linked": e.linked, "cost": cost, "loan": loan, "rivals": rivals})));
+                        }
                     }
                 }
             }
         }
         let mut list: Vec<_> = found.into_values().collect();
         list.sort_by(|x, y| y.0.total_cmp(&x.0));
-        json!(list.into_iter().take(4).map(|x| x.1).collect::<Vec<_>>())
+        json!(list.into_iter().take(6).map(|x| x.1).collect::<Vec<_>>())
     }
 
     /// What it would cost and earn to fly a pair, per plane type.
-    pub fn quote(&self, who: usize, a: usize, b: usize) -> Value {
+    pub fn quote(&self, who: usize, a: usize, b: usize, cargo: bool, plan: Option<Plan>) -> Value {
         let (a, b) = (a.min(b), a.max(b));
-        let mine = self.routes.iter().any(|r| r.airline == who && r.a == a && r.b == b);
-        let open = if mine { Ok(0.0) } else { self.check_open(who, a, b) };
+        let km = distance(a, b);
+        let mine = self.routes.iter().any(|r| r.airline == who && r.same(a, b, cargo));
+        let open = if mine { Ok(0.0) } else { self.check_open(who, a, b, cargo) };
+        let fee = *open.as_ref().unwrap_or(&0.0);
         json!({
-            "km": distance(a, b), "demand": self.pool(a, b), "fare": ref_fare(distance(a, b)),
-            "fee": open.as_ref().ok(), "error": open.as_ref().err(),
-            "rivals": self.routes.iter().filter(|r| r.a == a && r.b == b && r.airline != who).map(|r| r.airline).collect::<Vec<_>>(),
-            "kinds": KINDS.into_iter().zip(self.estimates(who, a, b)).map(|(k, profit)| json!({
-                "kind": k, "name": k.spec().name, "seats": k.spec().seats, "price": self.plane_price(who, k),
-                "short": (self.plane_price(who, k) + open.as_ref().unwrap_or(&0.0) - self.airlines[who].cash).max(0.0),
-                "loan": self.loan_for(who, self.plane_price(who, k) + open.as_ref().unwrap_or(&0.0)),
-                "in_range": distance(a, b) <= k.spec().range, "profit": profit,
-            })).collect::<Vec<_>>(),
+            "km": km, "demand": self.market(a, b, cargo), "fare": if cargo { freight_rate(km) } else { ref_fare(km) }, "cargo": cargo,
+            "fee": open.as_ref().ok(), "error": open.as_ref().err(), "connecting": if cargo { 0.0 } else { self.connections(who, a, b).0 },
+            "rivals": self.routes.iter().filter(|r| r.airline != who && r.same(a, b, cargo)).map(|r| r.airline).collect::<Vec<_>>(),
+            "kinds": KINDS.into_iter().zip(self.estimates(who, a, b, cargo, plan)).filter(|(k, _)| k.cargo() == cargo).map(|(k, e)| {
+                let price = self.plane_price(who, k, km);
+                json!({
+                    "kind": k, "name": k.spec().name, "seats": k.spec().seats, "price": price, "profit": e.profit, "pax": e.pax, "load": e.load, "linked": e.linked,
+                    "short": (price + fee - self.airlines[who].cash).max(0.0), "loan": self.loan_for(who, price + fee),
+                    "error": self.check_kind(who, k, km).err(), "hours": km / k.spec().speed + 0.5,
+                })
+            }).collect::<Vec<_>>(),
         })
     }
 }

@@ -61,14 +61,25 @@ pub fn airport(code: &str) -> Option<usize> {
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
-pub enum Kind { Atr72, E195, B38m, A320, A321, A339, B789, B77w, A388 }
+pub enum Kind {
+    Atr42, Atr72, Dh8d, E175, Crj9, E190, E195, Bcs1, Bcs3, A319, B737, B738, B38m, A320, A321, B752, B763, A343, B788, A339, B789, B78x, A359, B77w, Conc, B748, A388, At7f, B73f, B76f, B77f,
+}
 
-pub const KINDS: [Kind; 9] = [
-    Kind::Atr72, Kind::E195, Kind::B38m, Kind::A320, Kind::A321, Kind::A339, Kind::B789, Kind::B77w, Kind::A388,
-];
+pub const KINDS: [Kind; 31] = {
+    use Kind::*;
+    [Atr42, Atr72, Dh8d, E175, Crj9, E190, E195, Bcs1, Bcs3, A319, B737, B738, B38m, A320, A321, B752, B763, A343, B788, A339, B789, B78x, A359, B77w, Conc, B748, A388, At7f, B73f, B76f, B77f]
+};
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Class { Regional, Narrowbody, Widebody, Flagship, Freighter }
 
 pub struct Spec {
     pub name: &'static str,
+    pub class: Class,
+    /// Career stage that unlocks it.
+    pub stage: usize,
+    /// Seats, or tonnes for a freighter.
     pub seats: f64,
     pub range: f64,
     pub speed: f64,
@@ -79,24 +90,51 @@ pub struct Spec {
     pub upkeep: f64,
     /// Wingspan in metres, for drawing.
     pub span: f64,
+    pub best: &'static str,
 }
 
 impl Kind {
     pub fn spec(self) -> Spec {
+        use Class::*;
         // Seats, range and speed are close to the real aircraft; money is tuned for play.
-        let (name, seats, range, speed, price, burn, upkeep, span) = match self {
-            Kind::Atr72 => ("ATR 72-600", 72.0, 1500.0, 500.0, 8e6, 1.3, 14e3, 27.0),
-            Kind::E195 => ("Embraer E195-E2", 136.0, 4800.0, 830.0, 18e6, 2.3, 31e3, 35.0),
-            Kind::B38m => ("Boeing 737 MAX 8", 174.0, 6500.0, 840.0, 22.5e6, 2.85, 41e3, 36.0),
-            Kind::A320 => ("Airbus A320neo", 180.0, 6300.0, 830.0, 24e6, 2.9, 40e3, 36.0),
-            Kind::A321 => ("Airbus A321neo", 220.0, 7400.0, 830.0, 29e6, 3.4, 46e3, 36.0),
-            Kind::A339 => ("Airbus A330-900", 300.0, 13300.0, 870.0, 46e6, 6.0, 74e3, 64.0),
-            Kind::B789 => ("Boeing 787-9", 290.0, 14000.0, 905.0, 49e6, 5.4, 75e3, 60.0),
-            Kind::B77w => ("Boeing 777-300ER", 380.0, 13600.0, 905.0, 62e6, 7.9, 96e3, 65.0),
-            Kind::A388 => ("Airbus A380-800", 520.0, 14800.0, 905.0, 88e6, 11.5, 140e3, 80.0),
+        let (name, class, stage, seats, range, speed, price, burn, upkeep, span, best) = match self {
+            Kind::Atr42 => ("ATR 42-600", Regional, 0, 48.0, 1300.0, 500.0, 5.5e6, 1.05, 10e3, 25.0, "Short, quiet hops"),
+            Kind::Atr72 => ("ATR 72-600", Regional, 0, 72.0, 1500.0, 500.0, 8e6, 1.3, 14e3, 27.0, "Busy short hops"),
+            Kind::Dh8d => ("Dash 8-400", Regional, 0, 78.0, 2000.0, 660.0, 10e6, 1.65, 17e3, 28.0, "Short routes where speed counts"),
+            Kind::E175 => ("Embraer E175", Regional, 0, 80.0, 3000.0, 820.0, 12e6, 1.9, 20e3, 29.0, "Quieter routes up to 3,000 km"),
+            Kind::Crj9 => ("CRJ900", Regional, 1, 88.0, 2700.0, 830.0, 12.5e6, 1.85, 21e3, 25.0, "Short, busy jet routes"),
+            Kind::E190 => ("Embraer E190-E2", Regional, 1, 110.0, 3800.0, 830.0, 15e6, 2.05, 26e3, 34.0, "Busy regional routes"),
+            Kind::E195 => ("Embraer E195-E2", Regional, 1, 136.0, 4800.0, 830.0, 18e6, 2.3, 31e3, 35.0, "The busiest regional routes"),
+            Kind::Bcs1 => ("Airbus A220-100", Narrowbody, 2, 115.0, 5000.0, 830.0, 16.5e6, 2.05, 27e3, 35.0, "Long, thin routes"),
+            Kind::Bcs3 => ("Airbus A220-300", Narrowbody, 2, 140.0, 5200.0, 830.0, 19.5e6, 2.3, 32e3, 35.0, "Medium routes, steady demand"),
+            Kind::A319 => ("Airbus A319", Narrowbody, 2, 138.0, 6000.0, 830.0, 18e6, 2.55, 33e3, 34.0, "Quieter mainline routes"),
+            Kind::B737 => ("Boeing 737-700", Narrowbody, 2, 140.0, 5500.0, 835.0, 17e6, 2.6, 33e3, 34.0, "Medium routes on a budget"),
+            Kind::B738 => ("Boeing 737-800", Narrowbody, 2, 176.0, 5200.0, 840.0, 20e6, 3.05, 40e3, 36.0, "Busy routes on a budget"),
+            Kind::B38m => ("Boeing 737 MAX 8", Narrowbody, 2, 174.0, 6500.0, 840.0, 22.5e6, 2.85, 41e3, 36.0, "Busy medium routes"),
+            Kind::A320 => ("Airbus A320neo", Narrowbody, 2, 180.0, 6300.0, 830.0, 24e6, 2.9, 40e3, 36.0, "Busy short and medium routes"),
+            Kind::A321 => ("Airbus A321neo", Narrowbody, 2, 220.0, 7400.0, 830.0, 29e6, 3.4, 46e3, 36.0, "The busiest medium routes"),
+            Kind::B752 => ("Boeing 757-200", Narrowbody, 2, 200.0, 7200.0, 850.0, 21e6, 3.9, 46e3, 38.0, "Long routes on a budget"),
+            Kind::B763 => ("Boeing 767-300ER", Widebody, 3, 260.0, 11000.0, 850.0, 35e6, 5.5, 66e3, 48.0, "Busy medium-haul routes"),
+            Kind::A343 => ("Airbus A340-300", Widebody, 3, 280.0, 13500.0, 870.0, 36e6, 7.1, 72e3, 60.0, "Very long routes on a budget"),
+            Kind::B788 => ("Boeing 787-8", Widebody, 3, 250.0, 12000.0, 905.0, 43e6, 4.8, 65e3, 60.0, "Long routes, medium demand"),
+            Kind::A339 => ("Airbus A330-900", Widebody, 3, 300.0, 13300.0, 870.0, 46e6, 6.0, 74e3, 64.0, "Busy long routes"),
+            Kind::B789 => ("Boeing 787-9", Widebody, 4, 290.0, 14000.0, 905.0, 49e6, 5.4, 75e3, 60.0, "Busy long routes"),
+            Kind::B78x => ("Boeing 787-10", Widebody, 4, 335.0, 11800.0, 905.0, 56e6, 6.1, 83e3, 60.0, "Very busy long routes"),
+            Kind::A359 => ("Airbus A350-900", Widebody, 4, 320.0, 15000.0, 905.0, 57e6, 5.8, 81e3, 65.0, "Busy, very long routes"),
+            Kind::B77w => ("Boeing 777-300ER", Widebody, 4, 380.0, 13600.0, 905.0, 62e6, 7.9, 96e3, 65.0, "Trunk routes"),
+            Kind::Conc => ("Concorde", Flagship, 5, 100.0, 7200.0, 2150.0, 70e6, 13.0, 110e3, 26.0, "Rich people in a hurry"),
+            Kind::B748 => ("Boeing 747-8", Flagship, 5, 420.0, 14300.0, 910.0, 74e6, 9.6, 115e3, 68.0, "Only the busiest long routes"),
+            Kind::A388 => ("Airbus A380-800", Flagship, 5, 520.0, 14800.0, 905.0, 88e6, 11.5, 140e3, 80.0, "Mega routes between giant cities"),
+            Kind::At7f => ("ATR 72-600F", Freighter, 3, 9.0, 1500.0, 500.0, 9e6, 1.3, 12e3, 27.0, "Parcels to small places"),
+            Kind::B73f => ("Boeing 737-800BCF", Freighter, 3, 23.0, 3700.0, 840.0, 21e6, 3.0, 30e3, 36.0, "Regional freight"),
+            Kind::B76f => ("Boeing 767-300F", Freighter, 3, 52.0, 6000.0, 850.0, 40e6, 5.4, 52e3, 48.0, "Medium-haul freight"),
+            Kind::B77f => ("Boeing 777F", Freighter, 4, 102.0, 9000.0, 905.0, 68e6, 7.8, 84e3, 65.0, "Heavy long-haul freight"),
         };
-        Spec { name, seats, range, speed, price, burn, upkeep, span }
+        Spec { name, class, stage, seats, range, speed, price, burn, upkeep, span, best }
     }
+    pub fn cargo(self) -> bool { self.spec().class == Class::Freighter }
+    /// Fares as a multiple of an ordinary seat.
+    pub fn premium(self) -> f64 { if self == Kind::Conc { 2.6 } else { 1.0 } }
     /// Round trips one plane flies per day over a distance.
     pub fn trips(self, km: f64) -> f64 {
         16.0 / (2.0 * (km / self.spec().speed + 0.9))
@@ -120,6 +158,15 @@ fn measure(a: usize, b: usize) -> f64 {
     let h = ((lb - la) / 2.0).sin().powi(2) + la.cos() * lb.cos() * (dl / 2.0).sin().powi(2);
     2.0 * 6371.0 * h.sqrt().asin()
 }
+
+/// Freight in tonnes per day, both directions together.
+pub fn freight(a: usize, b: usize) -> f64 {
+    // Freight cares about distance less than people do, and rarely flies short hops.
+    let km = distance(a, b);
+    demand(a, b) * 0.17 * (km / 1200.0).clamp(0.35, 1.5)
+}
+/// Dollars per tonne.
+pub fn freight_rate(km: f64) -> f64 { 420.0 + 0.27 * km }
 
 /// Reference one-way fare. A route's fare is a multiple of this.
 pub fn ref_fare(km: f64) -> f64 { 45.0 + 0.085 * km }
