@@ -1,4 +1,5 @@
 mod ai;
+mod bank;
 mod deals;
 mod growth;
 mod fits;
@@ -541,6 +542,53 @@ mod tests {
         let r = g.routes.iter().find(|r| r.id == id).unwrap();
         let why = g.insight(&g.lookup(), r);
         assert!(why["reasons"].to_string().contains("You charge") && why["tips"][0].as_str().unwrap().starts_with("Raise the fare"), "{why}");
+    }
+
+    fn debt_gets_dearer_and_falls_due() {
+        let mut g = quiet();
+        assert!((bank::rate(0.0, 1e7) - 0.08).abs() < 1e-9 && (bank::rate(1e7, 1e7) - 0.25).abs() < 1e-9 && bank::rate(5e6, 1e7) < 0.13);
+        g.apply(0, Command::Borrow { amount: 10e6 }).unwrap();
+        let more = g.credit(0) + 1e6;
+        assert!(g.apply(0, Command::Borrow { amount: more }).is_err());
+        for _ in 0..30 * STEPS_PER_DAY { g.step(); }
+        assert!((g.airlines[0].debt - 9.8e6).abs() < 1.0);
+    }
+
+    #[test]
+    fn the_bank_calls_then_takes_planes() {
+        let mut g = quiet();
+        g.airlines[0].cash = 200e6;
+        for _ in 0..6 { g.apply(0, Command::BuyPlanes { kind: world::Kind::Atr72, count: 1, borrow: false }).unwrap(); }
+        g.apply(0, open("DAC", "CCU")).unwrap();
+        let debt = g.limit(0) * 1.1;
+        (g.airlines[0].debt, g.airlines[0].cash) = (debt, 20e6);
+        let planes = |g: &Game| g.planes.iter().filter(|p| p.airline == 0).count();
+        let had = planes(&g);
+        for _ in 0..STEPS_PER_DAY { g.step(); }
+        assert!(g.airlines[0].called.is_some() && g.credit(0) == 0.0);
+        // Paying up in time ends it.
+        let mut paid: Game = serde_json::from_value(serde_json::to_value(&g).unwrap()).unwrap();
+        let over = paid.over(0);
+        paid.apply(0, Command::Repay { amount: over + 1.0 }).unwrap();
+        for _ in 0..31 * STEPS_PER_DAY { paid.step(); }
+        assert!(paid.airlines[0].called.is_none() && planes(&paid) == had);
+        for _ in 0..31 * STEPS_PER_DAY { g.step(); }
+        assert!(planes(&g) < had && planes(&g) >= had / 2 && g.airlines[0].debt < debt * 0.95);
+        // Parked planes go before working ones.
+        assert!(g.routes.iter().any(|r| r.airline == 0));
+    }
+
+    #[test]
+    fn bankruptcy_hurts_and_leaves_a_way_back() {
+        let mut g = played(2, 60);
+        g.airlines[0].ai = false;
+        (g.airlines[0].cash, g.airlines[0].debt) = (-50e6, 40e6);
+        let (worth, rep) = (g.value(0) , g.airlines[0].rep);
+        g.airlines[0].red_days = 29;
+        for _ in 0..STEPS_PER_DAY { g.step(); }
+        let a = &g.airlines[0];
+        assert!(a.busts == 1 && a.cash > 4e6 && a.rep < rep - 15.0 && g.credit(0) == 0.0 && a.debt <= g.limit(0) * 0.91, "{} {}", a.debt, worth);
+        assert!(g.apply(0, Command::Borrow { amount: 1e6 }).unwrap_err().contains("bankruptcy"));
     }
 
     fn quiet() -> Game { let mut g = grown(); for a in &mut g.airlines { a.ai = false; } g }

@@ -45,11 +45,33 @@ fn think(g: &mut Game, i: usize) {
             let _ = g.apply(i, Command::SellPlane { kind, plane: None });
         }
     }
-    let a = &g.airlines[i];
-    if a.debt > 0.0 && a.cash > 45e6 { let _ = g.apply(i, Command::Repay { amount: 10e6 }); }
+    // Careful ones pay early. Bold ones wait until the bank gets nervous.
+    let (cash, debt, nervous) = (g.airlines[i].cash, g.airlines[i].debt, !gambler(g, i) && g.strain(i) > 0.35 + 0.5 * g.airlines[i].aggression);
+    if debt > 0.0 && (cash > if gambler(g, i) { 90e6 } else { 45e6 } || cash > 14e6 && nervous) { let _ = g.apply(i, Command::Repay { amount: (cash - 12e6).min(if nervous { 40e6 } else { 10e6 }) }); }
+    if g.airlines[i].called.is_some() { called(g, i); }
     if a_broke(g, i) {
         let amount = g.credit(i).min(10e6);
         if amount > 1e6 { let _ = g.apply(i, Command::Borrow { amount }); }
+    }
+}
+
+/// The boldest airlines run on borrowed money and hope.
+fn gambler(g: &Game, i: usize) -> bool { g.airlines[i].aggression > 0.7 }
+
+/// Over the limit: pay with whatever is at hand, then shrink.
+fn called(g: &mut Game, i: usize) {
+    let over = |g: &Game| g.over(i);
+    for _ in 0..4 {
+        let pay = (g.airlines[i].cash - 2e6).min(over(g) + 1e6);
+        if pay > 0.0 { let _ = g.apply(i, Command::Repay { amount: pay }); }
+        if over(g) <= 0.0 { return; }
+        if let Some(kind) = KINDS.into_iter().find(|&k| g.planes.iter().any(|p| p.airline == i && p.kind == k && p.route.is_none() && p.ready <= g.day())) {
+            let _ = g.apply(i, Command::SellPlane { kind, plane: None });
+            continue;
+        }
+        let worst = g.routes.iter().filter(|r| r.airline == i).min_by(|x, y| x.profit.total_cmp(&y.profit)).map(|r| r.id);
+        let Some(route) = worst else { return };
+        let _ = g.apply(i, Command::CloseRoute { route });
     }
 }
 
@@ -241,8 +263,8 @@ fn expand(g: &mut Game, i: usize) -> bool {
     let Some((_, cmd, cost)) = best else { return false };
     let short = cost + reserve - g.airlines[i].cash;
     if short > 0.0 {
-        let appetite = 0.4 + 0.6 * g.airlines[i].aggression;
-        if g.airlines[i].net < 0.0 && !started || short > g.credit(i) * appetite { return false; }
+        let appetite = if gambler(g, i) { 1.0 } else { 0.4 + 0.6 * g.airlines[i].aggression };
+        if g.airlines[i].net < 0.0 && !started || g.airlines[i].debt + short > g.limit(i) * appetite || g.airlines[i].called.is_some() { return false; }
         if g.apply(i, Command::Borrow { amount: short }).is_err() { return false; }
     }
     g.apply(i, cmd).is_ok()

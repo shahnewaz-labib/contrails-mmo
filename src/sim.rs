@@ -111,6 +111,11 @@ pub struct Airline {
     pub relation: Vec<f64>,
     pub net: f64,
     pub red_days: u32,
+    /// The day the bank comes for planes, if it has called in the loan.
+    #[serde(default)] pub called: Option<u32>,
+    /// No new loans before this day.
+    #[serde(default)] pub frozen: u32,
+    #[serde(default)] pub busts: u32,
     pub card: Option<Card>,
     pub next_card: u32,
     pub lobby_ready: Vec<u32>,
@@ -355,7 +360,7 @@ impl Game {
                 name: c.name.into(), color: c.color.into(), home, ai: i > 0,
                 aggression: 0.5, loyalty: 0.5, cash: 40e6, debt: 0.0, rep: 55.0, trust: 60.0,
                 upkeep: Upkeep::Standard, opinion, heat: vec![0.0; COUNTRIES.len()], relation: vec![0.0; SEATS],
-                net: 0.0, red_days: 0, card: None, next_card: 18 + 5 * i as u32,
+                net: 0.0, red_days: 0, called: None, frozen: 0, busts: 0, card: None, next_card: 18 + 5 * i as u32,
                 lobby_ready: vec![0; COUNTRIES.len()], cheap_fuel_until: 0, think_at: 2 + i as u32,
                 stage: 0, hubs: vec![Hub { airport: home, level: 0 }], flown: 0.0, worth: vec![], size: 0.0, done: vec![], lab: None, contracts: vec![], next_contract: 0,
                 month: Month::default(), wings: 0, visited: vec![AIRPORTS[home].country], plane_no: 0,
@@ -530,11 +535,6 @@ impl Game {
         let p = &AIRPORTS[ap];
         let crowd = used as f64 / self.slots[ap] as f64;
         p.size * 150e3 * (1.0 + 1.5 * crowd) * (1.0 - self.airlines[who].opinion[p.country] / 200.0) * if self.has(who, 3) { 0.7 } else { 1.0 }
-    }
-
-    pub fn credit(&self, who: usize) -> f64 {
-        let fleet: f64 = self.planes.iter().filter(|p| p.airline == who).map(|p| p.kind.spec().price).sum();
-        (15e6 + 0.5 * fleet - self.airlines[who].debt).max(0.0)
     }
 
     pub fn resale(p: &Plane) -> f64 { p.kind.spec().price * (0.35 + 0.4 * p.cond / 100.0) }
@@ -741,8 +741,9 @@ impl Game {
             self.planes[k].earned += profits[i] * s / seats[i] * dt;
         }
         for p in &self.pacts { income[p.a] -= p.pay; income[p.b] += p.pay; }
+        let limits: Vec<f64> = (0..self.airlines.len()).map(|i| if self.airlines[i].debt > 0.0 { self.limit(i) } else { 1.0 }).collect();
         for (i, a) in self.airlines.iter_mut().enumerate() {
-            let net = income[i] - a.debt * 0.10 / 365.0;
+            let net = income[i] - a.debt * crate::bank::rate(a.debt, limits[i]) / 365.0;
             a.cash += net * dt;
             a.net += (net - a.net) * (dt * 0.5).min(1.0);
         }
@@ -792,8 +793,10 @@ impl Game {
             a.trust = (a.trust + 0.05).min(100.0);
             a.red_days = if a.cash < 0.0 { a.red_days + 1 } else { 0 };
             for r in &mut a.relation { *r *= 0.996; }
-            if a.red_days >= 30 { self.restructure(i); }
+            if a.red_days >= crate::bank::NOTICE { self.bankrupt(i); }
         }
+
+        self.bank();
 
         for w in self.wars.clone().iter().filter(|w| w.ends <= day) {
             let t = format!("{} and {} call off their fare war. Nobody won.", self.airlines[w.a].name, self.airlines[w.b].name);
@@ -900,26 +903,8 @@ impl Game {
         self.post("politics", Some(i), t);
     }
 
-    fn restructure(&mut self, i: usize) {
-        let mut ids: Vec<(u32, f64)> = self.routes.iter().filter(|r| r.airline == i).map(|r| (r.id, r.profit)).collect();
-        ids.sort_by(|x, y| x.1.total_cmp(&y.1));
-        for (id, _) in ids.iter().take(ids.len().div_ceil(2)) { self.drop_route(*id); }
-        let idle: Vec<Plane> = self.planes.iter().filter(|p| p.airline == i && p.route.is_none()).cloned().collect();
-        let raised: f64 = idle.iter().map(|p| Self::resale(p) * 0.7).sum();
-        self.planes.retain(|p| p.airline != i || p.route.is_some());
-        let a = &mut self.airlines[i];
-        a.cash += raised;
-        if a.cash < 8e6 { a.debt += 8e6 - a.cash; a.cash = 8e6; }
-        // Creditors write off part of the debt so there is a way back.
-        a.debt *= 0.6;
-        a.red_days = 0;
-        Self::bump(&mut a.rep, -15.0, 0.0);
-        let t = format!("{} files for bankruptcy protection. Planes sold, routes gone, still flying.", a.name);
-        self.post("world", Some(i), t);
-    }
-
     /// Close a route. Planes go idle; a slot freed at a full airport is auctioned.
-    fn drop_route(&mut self, id: u32) {
+    pub fn drop_route(&mut self, id: u32) {
         let Some(k) = self.routes.iter().position(|r| r.id == id) else { return };
         let full: Vec<usize> = [self.routes[k].a, self.routes[k].b].into_iter().filter(|&ap| self.hub(self.routes[k].airline, ap).is_none() && self.used_slots(ap) >= self.slots[ap]).collect();
         self.routes.remove(k);
@@ -1258,7 +1243,7 @@ impl Game {
             Command::SetUpkeep { level } => self.airlines[who].upkeep = level,
             Command::Borrow { amount } => {
                 if amount <= 0.0 { return Err("Amount must be positive".into()); }
-                if amount > self.credit(who) + 1.0 { return Err(format!("The bank will lend you {} more", money(self.credit(who)))); }
+                if amount > self.credit(who) + 1.0 { return Err(if self.airlines[who].frozen > day { "Nobody lends to you so soon after a bankruptcy".into() } else { format!("The bank will lend you {} more", money(self.credit(who))) }); }
                 self.airlines[who].cash += amount;
                 self.airlines[who].debt += amount;
             }
@@ -1418,7 +1403,7 @@ impl Game {
                 "pending": self.offers.iter().filter(|o| o.from == me && o.to == i).map(|o| o.deal).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "self": {
-                "cash": self.airlines[me].cash, "debt": self.airlines[me].debt, "net": self.airlines[me].net, "credit": self.credit(me),
+                "cash": self.airlines[me].cash, "debt": self.airlines[me].debt, "net": self.airlines[me].net, "credit": self.credit(me), "bank": self.bank_view(me),
                 "upkeep": self.airlines[me].upkeep, "red_days": self.airlines[me].red_days,
                 "cheap_fuel": self.airlines[me].cheap_fuel_until.saturating_sub(day), "card": self.airlines[me].card,
             },
@@ -1498,11 +1483,13 @@ impl Game {
                         if e.profit < 3e3 || self.check_kind_in(&look, who, k, km).is_err() { continue; }
                         let cost = fee + self.plane_price_in(&look, who, k, km);
                         let Some(loan) = self.loan_for(who, cost) else { continue };
-                        let score = e.profit / (cost + 8e6) * if loan > 0.0 { 0.8 } else { 1.0 };
+                        let interest = self.loan_cost(who, loan);
+                        if e.profit < interest + 3e3 { continue; }
+                        let score = (e.profit - interest) / (cost + 8e6) * if loan > 0.0 { 0.8 } else { 1.0 };
                         if found.get(&(a, b, cargo)).is_none_or(|f| score > f.0) {
                             let rivals = self.routes.iter().filter(|r| r.airline != who && r.same(a, b, cargo)).count();
                             found.insert((a, b, cargo), (score, json!({"a": a, "b": b, "hub": h.airport, "cargo": cargo, "route": mine.map(|r| r.id), "kind": k, "name": k.spec().name,
-                                "profit": e.profit, "linked": e.linked, "cost": cost, "loan": loan, "rivals": rivals})));
+                                "profit": e.profit, "linked": e.linked, "cost": cost, "loan": loan, "interest": interest, "rivals": rivals})));
                         }
                     }
                 }

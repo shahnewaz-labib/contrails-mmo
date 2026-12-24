@@ -436,6 +436,7 @@ impl Game {
         let (a, day) = (&self.airlines[me], self.day());
         let go = |title: String, sub: &str, label: &str, act: &str, args: Value| json!({"title": title, "sub": sub, "label": label, "act": act, "args": args});
         let mine: Vec<&Route> = self.routes.iter().filter(|r| r.airline == me).collect();
+        if let Some(end) = a.called { return go(format!("The bank wants {}. {} days left", money(self.over(me)), end.saturating_sub(day)), "Repay, or it takes your planes", "Finances", "company", json!({"tab": "money"})); }
         if a.red_days > 0 { return go(format!("You're broke. {} days to fix it", 30 - a.red_days.min(30)), "Borrow, sell planes or cut losing routes", "Finances", "company", json!({})); }
         if mine.is_empty() { return go("Open your first route".into(), "You have planes ready and nowhere to go", "Show ideas", "ideas", json!({})); }
         if let Some(r) = mine.iter().filter(|r| r.profit < -2e3 && day > r.opened + 14).min_by(|x, y| x.profit.total_cmp(&y.profit)) {

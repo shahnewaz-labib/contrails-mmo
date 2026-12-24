@@ -38,7 +38,7 @@ const ICONS = {
   person: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-5 3-7.5 8-7.500s8 2.5 8 7.5"/>',
 };
 const icon = (name, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ICONS.star}</svg>`;
-const NEWS_ICON = { world: 'globe', route: 'plane', war: 'flame', betrayal: 'torn', deal: 'link', incident: 'alert', politics: 'capitol', auction: 'gavel', card: 'star', talk: 'chat', career: 'flag', hub: 'hub', research: 'flask', star: 'star', trophy: 'trophy', cargo: 'box' };
+const NEWS_ICON = { world: 'globe', bank: 'coin', route: 'plane', war: 'flame', betrayal: 'torn', deal: 'link', incident: 'alert', politics: 'capitol', auction: 'gavel', card: 'star', talk: 'chat', career: 'flag', hub: 'hub', research: 'flask', star: 'star', trophy: 'trophy', cargo: 'box' };
 
 /** A tail fin in the airline's colour with its two-letter code. */
 const tail = (a, size = 34) => `<svg class="tail" width="${size}" height="${size}" viewBox="0 0 40 40" aria-hidden="true">
