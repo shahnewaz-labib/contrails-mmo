@@ -29,6 +29,9 @@ const code = i => WORLD.airports[i].code;
 async function get(path) { try { const r = await fetch(path, { headers: auth() }); return r.ok ? await r.json() : null; } catch { return null; } }
 async function getQuote(a, b, cargo, plan) { const q = await get(`/api/quote?a=${code(a)}&b=${code(b)}${cargo ? '&cargo=1' : ''}${plan ? `&fare=${plan.fare}&service=${plan.service}` : ''}`); return q && { ...q, a, b }; }
 let polling = null, asOf = null, build = null;
+// Ask again just after the next day starts, so days tick by evenly however fast they go.
+let nextDay = Infinity;
+async function follow() { await poll(); setTimeout(follow, Math.max(30, Math.min(250, nextDay + 12 - performance.now()))); }
 async function poll(fresh) {
   if (polling) { await polling; if (!fresh) return; }
   await (polling = load().catch(() => { /* retried on the next poll */ }).finally(() => { polling = null; }));
@@ -42,15 +45,16 @@ async function load() {
     return modal();
   }
   const s = await r.json();
-  if (s.same) { S.self.cash = s.cash; S.self.net = s.net; return card(); } // same day, nobody did anything: only the money moved
+  if (s.same) { nextDay = Math.max(nextDay, performance.now() + 15); S.self.cash = s.cash; S.self.net = s.net; return card(); } // same day, nobody did anything: only the money moved
   s.airports = WORLD.airports.map((a, i) => ({ ...a, ...s.airports[i] }));
   s.countries = WORLD.countries.map((name, i) => ({ name, ...s.countries[i] }));
   build ??= s.build; if (s.build !== build) return location.reload(); // the game was updated
+  nextDay = s.speed ? performance.now() + (Math.floor(s.time) + 1 - s.time) * s.day_secs * 1000 : Infinity;
   const first = !S, before = S;
   S = s; L = null;
   if (first) { ['card', 'top', 'dock', 'tools'].forEach(id => { $(id).hidden = false; }); fit(); }
   else if (before.speed !== s.speed && s.speed_by !== null && s.speed_by !== s.me) toast(`${s.airlines[s.speed_by].name} ${s.speed ? `set the speed to ${s.speed}` : 'paused the game'}`);
-  update();
+  update(true);
   if (racing() && past?.day !== S.day && Date.now() - askedPast > 1500) refresh();
 }
 
@@ -70,7 +74,7 @@ let W = 0, H = 0, mode = 'plain';
 const MODES = { plain: 'Plain map', airlines: 'Who’s dominant', relations: 'Who likes you' };
 function resize() {
   const d = Math.min(2, devicePixelRatio || 1); W = innerWidth; H = innerHeight;
-  for (const l of [sky, land, spots]) { l.cv.width = W * d; l.cv.height = H * d; } land.shown = null; dirty = true;
+  pen.cv.width = W * d; pen.cv.height = H * d; changed = dirty = true;
   if (!view) globe();
   look(view.k);
 }
@@ -105,92 +109,115 @@ function landColor(s) {
   return paper;
 }
 
-// The map is a stack of canvases: `land` with the route lines on it, `sky` with whatever moves, and `spots` with the
-// airports. Workers paint the land, lines and airports in tiles, so dragging only copies pictures and never waits.
-const layer = (id, how) => ({ cv: $(id), cx: $(id).getContext('2d', how) });
-const land = { ...layer('land', { alpha: false }), still: 0 }, spots = layer('spots'), sky = layer('sky');
-let cx = sky.cx, dirty = true, drawn = null; // `dirty`: the lines or airports changed. `drawn`: the view `sky` was last drawn for
+// The map is one WebGL canvas (see gl.js). Workers paint the land, lines and airports in tiles, which stay on the graphics
+// card, so moving the map only copies pictures and never waits.
+const pen = new Pen($('map').firstElementChild), ruler = document.createElement('canvas').getContext('2d');
+const land = { still: 0 };
+let dirty = true, drawn = null, changed = true; // `dirty`: the lines or airports changed. `drawn`: the view last drawn. `changed`: there's a new picture to show
 const ratio = () => Math.min(2, devicePixelRatio || 1);
 // land.js draws each tile of land once per zoom level. Under them lies one rough picture of the whole world, so
 // there's never a hole.
 const TILE = 512, painter = new Worker('/land.js'), old = { tiles: new Map(), k: 0 };
 let tiles = new Map(), world = null, batch = 0, sought = '';
 painter.onmessage = ({ data: m }) => {
-  if (m.world) { world?.pic.close(); world = m.world; land.shown = null; return; }
-  if (m.batch !== batch) return m.pic.close();
-  tiles.set(m.key, m.pic); land.shown = null;
+  if (m.world) { world?.pic.close(); world = { ...m.world, pic: pen.picture(m.world.pic) }; changed = true; } else arrived.push(m);
 };
+// Tiles go to the graphics card a few at a time, what's on screen first, so a batch of them can't hold up a frame.
+let arrived = [];
+function unpack(now) {
+  if (!arrived.length) return;
+  // Some are no longer any use: made for another zoom level, or far off screen by now.
+  const set = m => m.pic ? m.batch === batch && tiles : [front, back].find(s => s?.id === m.id)?.pics, box = new Map([[tiles, span(land.k)], ...[front, back].filter(s => s).map(s => [s.pics, span(s.k)])]);
+  const away = m => { const { x0, x1, y0, y1 } = box.get(set(m)), [x, y] = m.key.split(',').map(Number); return Math.max(x0 - x, x - x1, y0 - y, y - y1, 0); };
+  arrived = arrived.filter(m => { const s = set(m); if (s && !s.has(m.key) && (m.far = away(m)) < 2) return true; m.pic ? m.pic.close() : spill(m.pics); return false; }).sort((a, b) => a.far - b.far);
+  for (const t = performance.now(), most = now - land.still < 90 ? 0 : 1.2; arrived.length;) { // just one at a time while you zoom
+    const m = arrived.shift(), s = set(m);
+    s.set(m.key, m.pic ? pen.picture(m.pic) : m.pics.map((p, l) => p === 'same' ? pen.share([last, front].find(s => s?.id === m.id - 1)?.pics.get(m.key)?.[l]) : p && pen.picture(p))); if (s !== back?.pics) changed = true;
+    if (performance.now() - t >= most) break;
+  }
+}
 const drop = m => { for (const t of m.values()) t.close(); m.clear(); };
 /** Where the middle of the map is on screen. Counts on past the date line, so crossing it doesn't throw tiles away. */
 function anchor() { land.x = (land.x ?? view.x) + wrap(view.x - (land.x ?? view.x)); land.ox = Math.round(W / 2 - land.x * view.k); land.oy = Math.round(H / 2 - view.y * view.k); }
 /** Which tiles made for zoom k are on screen, and how big they are there. */
 const span = k => { const size = TILE * view.k / k, { ox, oy } = land; return { size, x0: Math.floor(-ox / size), x1: Math.floor((W - ox) / size), y0: Math.floor(-oy / size), y1: Math.floor((H - oy) / size) }; };
 /** Copy a set of tiles to the screen. Rounding both edges keeps neighbours touching. */
-function lay(g, k, tile) { const { size, x0, x1, y0, y1 } = span(k), { ox, oy } = land; for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const t = tile(`${x},${y}`); if (!t) continue; const l = Math.round(ox + x * size), u = Math.round(oy + y * size); g.drawImage(t, l, u, Math.round(ox + (x + 1) * size) - l, Math.round(oy + (y + 1) * size) - u); } }
+function lay(k, tile) { const { size, x0, x1, y0, y1 } = span(k), { ox, oy } = land; for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const t = tile(`${x},${y}`); if (!t) continue; const l = Math.round(ox + x * size), u = Math.round(oy + y * size); pen.drawImage(t, l, u, Math.round(ox + (x + 1) * size) - l, Math.round(oy + (y + 1) * size) - u); } }
 /** The tiles still missing, nearest the middle first, with a ring around the screen for the next drag. */
-function missing(set, k) {
+function missing(set, k, mine) {
+  const here = new Set(arrived.filter(mine).map(m => m.key));
   const { x0, x1, y0, y1 } = span(k), mx = (x0 + x1) / 2, my = (y0 + y1) / 2, list = [], off = ([x, y]) => (x < x0 || x > x1 || y < y0 || y > y1 ? 1e3 : 0) + Math.hypot(x - mx, y - my);
-  for (let y = y0 - 1; y <= y1 + 1; y++) for (let x = x0 - 1; x <= x1 + 1; x++) if (!set.has(`${x},${y}`)) list.push([x, y]);
+  for (let y = y0 - 1; y <= y1 + 1; y++) for (let x = x0 - 1; x <= x1 + 1; x++) if (!set.has(`${x},${y}`) && !here.has(`${x},${y}`)) list.push([x, y]);
   return list.sort((p, q) => off(p) - off(q));
 }
 /** Forget tiles far off screen once there are a lot of them. */
 function prune(set, k, close) {
-  const { x0, x1, y0, y1 } = span(k), most = 2.5 * (x1 - x0 + 3) * (y1 - y0 + 3); if (set.size <= most) return;
+  const { x0, x1, y0, y1 } = span(k), most = 1.8 * (x1 - x0 + 3) * (y1 - y0 + 3); if (set.size <= most) return;
   for (const [key, t] of set) { const [x, y] = key.split(',').map(Number); if (set.size > most / 2 && (x < x0 - 1 || x > x1 + 1 || y < y0 - 1 || y > y1 + 1)) { close(t); set.delete(key); } }
 }
-function drawLand(now) {
+/** Work out which land to show, and ask for what's missing. */
+function planLand(now) {
   const d = ratio(), paints = S && mode !== 'plain' ? S.countries.map(landColor) : [], look = d + paints.join();
   if (land.lk !== view.k) { land.still = now; land.lk = view.k; }
   // While you zoom the old tiles are stretched. New ones are drawn once you stop, over the old until they're all there.
   if (land.look !== look || land.k !== view.k && now - land.still > 90) {
     if (tiles.size) { drop(old.tiles); old.tiles = tiles; old.k = land.k; tiles = new Map(); }
     if (land.look !== look) painter.postMessage({ paints, d });
-    land.look = look; land.k = view.k; batch++; sought = ''; land.shown = null;
+    land.look = look; land.k = view.k; batch++; sought = ''; changed = true;
   }
-  const { ox, oy } = land;
   const { x0, x1, y0, y1 } = span(land.k); let holes = false;
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (!tiles.has(`${x},${y}`)) holes = true;
   const want = `${batch}|${x0},${x1},${y0},${y1}`;
   if (land.k === view.k && sought !== want) {
-    sought = want; painter.postMessage({ batch, k: land.k, list: missing(tiles, land.k) }); prune(tiles, land.k, t => t.close());
+    sought = want; painter.postMessage({ batch, k: land.k, list: missing(tiles, land.k, m => m.batch === batch) }); prune(tiles, land.k, t => t.close());
   }
-  const spot = `${ox},${oy},${view.k},${W},${H}`; if (land.shown === spot) return; land.shown = spot;
-  const g = land.cx; g.setTransform(d, 0, 0, d, 0, 0);
-  if (holes) {
-    if (world) { const w = TAU * view.k, h = world.h * view.k; for (let x = ox - Math.PI * view.k - Math.ceil((ox - Math.PI * view.k) / w) * w; x < W; x += w) g.drawImage(world.pic, x, oy + world.y * view.k, w, h); }
-    if (old.k) lay(g, old.k, key => old.tiles.get(key));
-  } else if (old.tiles.size) drop(old.tiles);
-  lay(g, land.k, key => tiles.get(key));
-  if (front) lay(g, front.k, key => front.pics.get(key)?.[0]);
+  land.holes = holes; if (!holes && old.tiles.size) drop(old.tiles);
+}
+function drawLand() {
+  const { ox, oy } = land;
+  if (land.holes) {
+    if (world) { const w = TAU * view.k, h = world.h * view.k; for (let x = ox - Math.PI * view.k - Math.ceil((ox - Math.PI * view.k) / w) * w; x < W; x += w) pen.drawImage(world.pic, x, oy + world.y * view.k, w, h); }
+    if (old.k) lay(old.k, key => old.tiles.get(key));
+  }
+  lay(land.k, key => tiles.get(key));
 }
 
 // ink.js paints the lines and airports. `front` is what you see. When something changes, a new set is made in `back`
-// and swapped in once it covers the screen.
+// and swapped in once it covers the screen. Tiles that came out the same are taken from the set before, `last`.
 const inker = new Worker('/ink.js');
-let front = null, back = null, inks = 0;
-const spill = pair => pair.forEach(p => p?.close()), fresh = () => { land.shown = spots.shown = null; };
-inker.onmessage = ({ data: m }) => { const s = [front, back].find(s => s?.id === m.id); if (!s) return spill(m.pics); s.pics.set(m.key, m.pics); if (s === front) fresh(); };
+let front = null, back = null, last = null, draft = null, tapeK = 0, inks = 0, inkAt = 0;
+const spill = pair => pair.forEach(p => p?.close?.());
+inker.onmessage = ({ data }) => arrived.push(data);
 /** Stands in for a canvas and writes down what's drawn, for ink.js. Each part comes with the box it fits in. */
-class Tape { parts = []; part(...b) { this.parts.push({ b, o: this.o = [] }); } measureText(t) { sky.cx.font = this.type; return sky.cx.measureText(t); } }
+class Tape { parts = []; part(...b) { this.parts.push({ b, o: this.o = [] }); } measureText(t) { ruler.font = this.type; return ruler.measureText(t); } }
 for (const f of ['beginPath', 'moveTo', 'quadraticCurveTo', 'arc', 'roundRect', 'stroke', 'fill', 'fillText', 'setLineDash']) Tape.prototype[f] = function (...a) { this.o.push([f, ...a]); };
 for (const p of ['strokeStyle', 'fillStyle', 'lineWidth', 'globalAlpha', 'font']) Object.defineProperty(Tape.prototype, p, { set(v) { if (p === 'font') this.type = v; this.o.push([`=${p}`, v]); } });
-function drawInk() {
+function planInk(now) {
   const d = ratio(), k = view.k;
-  if (!back && (dirty || front.k !== k || front.d !== d)) {
-    const tape = JSON.stringify({ lines: drawLines(), spots: drawSpots() }); dirty = false;
-    if (front?.k !== k || front.d !== d || front.tape !== tape) { back = { id: ++inks, k, d, tape, pics: new Map(), sought: '' }; inker.postMessage({ id: inks, k, d, tape }); }
+  // While you zoom, the lines and labels are stretched until they'd look wrong. Writing new tapes takes a while, so it's
+  // spread over three frames.
+  if (draft) {
+    if (!draft.spots) draft.spots = JSON.stringify(drawSpots());
+    else {
+      const t = draft, near = front?.k === t.k && front.d === t.d; draft = null;
+      if (!near || t.lines !== front.lines || t.spots !== front.spots) {
+        back = { ...t, id: ++inks, pics: new Map(), sought: '' };
+        inker.postMessage({ tape: true, id: inks, k: t.k, d: t.d, lines: t.lines === front?.lines ? null : t.lines, spots: t.spots === front?.spots ? null : t.spots, have: near ? [...front.pics.keys()] : [] });
+      }
+    }
+  } else if (!back && (dirty || front.k !== k || front.d !== d) && !(front && front.k !== k && now - land.still < 90 && (now - inkAt < 300 || k < front.k * 1.7 && k > front.k * 0.75))) {
+    inkAt = now; tapeK = k; dirty = false; draft = { k, d, lines: JSON.stringify(drawLines()) };
   }
-  const s = back || front, { x0, x1, y0, y1 } = span(s.k), want = [x0, x1, y0, y1].join();
-  if (s.sought !== want) { s.sought = want; inker.postMessage({ id: s.id, list: missing(s.pics, s.k) }); prune(s.pics, s.k, spill); }
+  const s = back || front; if (!s) return;
+  const { x0, x1, y0, y1 } = span(s.k), want = [x0, x1, y0, y1].join();
+  if (s.sought !== want) { s.sought = want; inker.postMessage({ id: s.id, list: missing(s.pics, s.k, m => m.id === s.id) }); prune(s.pics, s.k, spill); }
   if (back) {
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (!back.pics.has(`${x},${y}`)) return;
-    front?.pics.forEach(spill); front = back; back = null; fresh();
+    last?.pics.forEach(spill); last = front; front = back; back = null; changed = true;
   }
 }
-function showSpots() {
-  const d = ratio(), at = `${land.ox},${land.oy},${view.k}`; if (spots.shown === at) return; spots.shown = at;
-  spots.cx.setTransform(d, 0, 0, d, 0, 0); spots.cx.clearRect(0, 0, W, H); if (front) lay(spots.cx, front.k, key => front.pics.get(key)?.[1]);
-}
+/** The lines (0) or the airports (1). */
+const drawInk = l => front && lay(front.k, key => front.pics.get(key)?.[l]);
 const at = i => { const a = WORLD.airports[i]; return a.m || (a.m = merc(a.lon, a.lat)); };
 /** A route's line on the map itself, with the box around it. It never changes, so it's worked out once. */
 const arcs = new Map();
@@ -212,7 +239,7 @@ function curves(r) {
   return out;
 }
 /** The same line for a tape, which has the map's middle at 0, 0. */
-const flat = (g, r) => { const k = view.k, { c, box: b } = arc(r); g.part(b[0] * k - 12, b[1] * k - 12, b[2] * k + 12, b[3] * k + 12); return [c.map(([x, y]) => [x * k, y * k])]; };
+const flat = (g, r) => { const k = tapeK, { c, box: b } = arc(r); g.part(b[0] * k - 12, b[1] * k - 12, b[2] * k + 12, b[3] * k + 12); return [c.map(([x, y]) => [x * k, y * k])]; };
 const bend = (g, c) => { g.moveTo(c[0][0], c[0][1]); g.quadraticCurveTo(c[1][0], c[1][1], c[2][0], c[2][1]); };
 const along = ([p, c, q], t) => [0, 1].map(i => (1 - t) ** 2 * p[i] + 2 * t * (1 - t) * c[i] + t * t * q[i]);
 
@@ -224,17 +251,27 @@ function planeShape(g, kind) {
   g.moveTo(7, 0); g.lineTo(2, -1.2); g.lineTo(-2, -6); g.lineTo(-3.4, -6); g.lineTo(-1.4, -1.2); g.lineTo(-5, -1); g.lineTo(-6.6, -3); g.lineTo(-7.4, -3); g.lineTo(-6.6, 0);
   g.lineTo(-7.4, 3); g.lineTo(-6.6, 3); g.lineTo(-5, 1); g.lineTo(-1.4, 1.2); g.lineTo(-3.4, 6); g.lineTo(-2, 6); g.lineTo(2, 1.2); g.closePath();
 }
-// Each kind of plane is drawn once per colour and size, then stamped.
-const stamps = new Map();
-function stamp(kind, color, scale, outline) {
-  const s = Math.round(scale * 20) / 20, key = `${kind}${color}${s}${outline}`; let c = stamps.get(key); if (c) return c;
-  if (stamps.size > 400) stamps.clear();
-  const size = s * (0.45 + model(kind).span / 62) * ratio(), half = Math.ceil(10 * size) + 1, g = (c = document.createElement('canvas')).getContext('2d');
-  c.width = c.height = 2 * half; g.translate(half, half); g.scale(size, size); g.fillStyle = color; g.strokeStyle = '#fff'; g.lineWidth = 2.4; g.lineJoin = 'round';
-  planeShape(g, kind); if (outline) g.stroke(); g.fill();
-  stamps.set(key, c); return c;
+// Planes are drawn in three sizes and scaled from the nearest one up, so zooming never has to draw new ones.
+const SIZES = [0.65, 0.95, 1.35], SHADE = '#1b2f3a';
+/** The name of a plane's picture. Each one is drawn once, then stamped. */
+const face = (kind, color, s, outline) => {
+  const key = `${kind}${color}${s}${outline}${ratio()}`;
+  if (!pen.makes.has(key)) pen.makes.set(key, () => {
+    const size = s * (0.45 + model(kind).span / 62) * ratio(), half = Math.ceil(10 * size) + 1, c = document.createElement('canvas'), g = c.getContext('2d', { willReadFrequently: true });
+    c.width = c.height = 2 * half; g.translate(half, half); g.scale(size, size); g.fillStyle = color; g.strokeStyle = '#fff'; g.lineWidth = 2.4; g.lineJoin = 'round';
+    planeShape(g, kind); if (outline) g.stroke(); g.fill(); return c;
+  });
+  return key;
+};
+/** Draw every kind of plane in the game before the map moves for the first time. */
+function hangar() {
+  const seen = new Set(), all = [];
+  for (const r of S.routes) for (const p of r.planes) {
+    const mine = r.airline === S.me, key = p.kind + r.airline; if (seen.has(key)) continue; seen.add(key);
+    for (const s of SIZES) { all.push(face(p.kind, S.airlines[r.airline].color, s, mine)); if (mine) all.push(face(p.kind, SHADE, s, false)); }
+  }
+  pen.stock(all);
 }
-function put(c, x, y, cos, sin, d) { cx.setTransform(cos, sin, -sin, cos, x * d, y * d); cx.drawImage(c, -c.width / 2, -c.height / 2); }
 
 const visible = () => { if (dealing) return [...S.routes]; const focus = sel?.type === 'airline' ? sel.i : null; return S.routes.filter(r => r.airline === S.me || showRivals && !picking || r.airline === focus || sel?.type === 'route' && sel.id === r.id).sort((a, b) => (a.airline === S.me) - (b.airline === S.me)); };
 const chosen = r => sel?.type === 'route' && sel.id === r.id || peek === r.id || hover?.route === r.id;
@@ -279,38 +316,37 @@ function draw(now) {
   if (!view) return;
   if (!S && !drag) view.x = wrap(view.x + dt * 0.02);
   smooth(now);
-  anchor();
+  anchor(); unpack(now);
   if (!S) {
-    if (drawn) { for (const s of [front, back]) s?.pics.forEach(spill); front = back = drawn = null; dirty = true; fresh(); sky.cx.setTransform(1, 0, 0, 1, 0, 0); sky.cx.clearRect(0, 0, sky.cv.width, sky.cv.height); }
-    drawLand(now); showSpots(); return;
+    if (drawn) { for (const s of [last, front, back]) s?.pics.forEach(spill); last = front = back = draft = drawn = null; dirty = true; }
+    planLand(now); pen.begin(ratio()); drawLand(); pen.flush(); return;
   }
-  const stale = dirty;
-  drawInk(); drawLand(now); showSpots();
+  const stale = dirty; if (!drawn) hangar();
+  planInk(now); planLand(now);
   // With the game paused and nothing else going on there's nothing new to show.
   const busy = S.speed || drag?.moved || sel?.type === 'plan' || (sel?.type === 'ideas' || picking) && ideas, moved = !drawn || drawn.x !== view.x || drawn.y !== view.y || drawn.k !== view.k || drawn.hover !== hover?.route + '/' + hover?.airport;
-  if (!busy && !stale && !moved && !drawn.busy) return;
-  drawn = { ...view, hover: hover?.route + '/' + hover?.airport, busy };
+  if (!busy && !stale && !moved && !changed && !drawn.busy) return;
+  drawn = { ...view, hover: hover?.route + '/' + hover?.airport, busy }; changed = false;
   visual += dt * [0, 1, 1.9, 3.2][S.speed];
-  drawSky(now);
+  pen.begin(ratio()); drawLand(); drawInk(0); drawSky(now); drawInk(1); pen.flush();
 }
 
 /** Planes, and everything else that moves or follows the mouse. */
 function drawSky(now) {
-  const d = ratio(), color = S.airlines[S.me].color, small = Math.max(0.6, Math.min(1.15, view.k / 700)), focus = sel?.type === 'airline' ? sel.i : null;
-  const plain = () => cx.setTransform(d, 0, 0, d, 0, 0);
-  plain(); cx.clearRect(0, 0, W, H); cx.lineCap = 'round'; cx.globalAlpha = 1;
+  const cx = pen, color = S.airlines[S.me].color, small = Math.max(0.6, Math.min(1.15, view.k / 700)), focus = sel?.type === 'airline' ? sel.i : null;
+  cx.globalAlpha = 1;
   const beat = S.speed ? (now / 1400) % 1 : 0.3; // rings around auctions and festivals
   for (const i of shown) {
     const auction = S.auctions.some(q => q.airport === i); if (!auction && !S.airports[i].festive) continue;
     const [x, y] = place(i); cx.strokeStyle = auction ? '#ffb11f' : '#d63fb8'; cx.globalAlpha = 1 - beat; cx.lineWidth = 3; cx.beginPath(); cx.arc(x, y, 10 * small + 22 * beat, 0, 7); cx.stroke();
   }
-  const trails = Array.from({ length: 7 }, () => new Path2D()), stamped = [];
+  const trails = Array.from({ length: 7 }, () => []), stamped = [], faces = [];
   for (const up of [false, true]) for (const r of order) if (chosen(r) === up && (up || losing(r) && !dealing)) drawRoute(cx, r, losing(r) && S.speed ? 0.6 + 0.4 * Math.sin(now / 160) : 1);
   // Planes are decoration: they show how busy a route is, not real positions.
   for (const r of order) {
     if (!r.planes.length || S.airports[r.a].closed || S.airports[r.b].closed || focus !== null && r.airline !== focus) continue;
     const mine = r.airline === S.me, cs = curves(r); if (!cs.length && !mine) continue;
-    const size = small * (mine ? 1.15 : 0.8), tint = S.airlines[r.airline].color;
+    const size = small * (mine ? 1.15 : 0.8), tint = S.airlines[r.airline].color, kinds = faces[r.airline] ||= {}, made = SIZES.find(s => s >= size) || SIZES[2];
     for (const p of r.planes) {
       if (p.ready_in) continue;
       const trip = visual / (2.2 + r.km / 550) + (p.id * 0.618) % 1, leg = Math.floor(trip), f = trip - leg, back = leg % 2 === 1, t = back ? 1 - f : f, step = back ? -1 : 1;
@@ -319,18 +355,18 @@ function drawSky(now) {
         const u = 1 - t, x = u * u * a[0] + 2 * t * u * c[0] + t * t * b[0], y = u * u * a[1] + 2 * t * u * c[1] + t * t * b[1];
         if (x < -90 || x > W + 90 || y < -90 || y > H + 90) continue;
         const dx = step * (u * (c[0] - a[0]) + t * (b[0] - c[0])), dy = step * (u * (c[1] - a[1]) + t * (b[1] - c[1])), n = Math.hypot(dx, dy) || 1;
-        if (mine) { let q = [x, y]; for (let i = 0; i < 7; i++) { const v = t - step * (i + 1) * 0.014; if (v < 0 || v > 1) break; const o = along([a, c, b], v); trails[i].moveTo(q[0], q[1]); trails[i].lineTo(o[0], o[1]); q = o; } }
-        stamped.push([p.kind, tint, size, mine, x, y, dx / n, dy / n]);
+        if (mine) { let q = [x, y]; for (let i = 0; i < 7; i++) { const v = t - step * (i + 1) * 0.014; if (v < 0 || v > 1) break; const o = along([a, c, b], v); trails[i].push([q, o]); q = o; } }
+        stamped.push([kinds[p.kind] ||= [face(p.kind, tint, made, mine), mine && face(p.kind, SHADE, made, false), size / made], x, y, dx / n, dy / n]);
       }
     }
   }
   cx.strokeStyle = '#fff'; cx.lineWidth = 3.45 * small;
-  trails.forEach((path, i) => { cx.globalAlpha = 0.8 * (1 - (i + 1) / 8); cx.stroke(path); });
-  for (const [kind, tint, size, mine, x, y, cos, sin] of stamped) {
-    if (mine) { cx.globalAlpha = 0.2; put(stamp(kind, '#1b2f3a', size, false), x + 3, y + 6, cos, sin, d); }
-    cx.globalAlpha = mine ? 1 : 0.85; put(stamp(kind, tint, size, mine), x, y, cos, sin, d);
+  trails.forEach((path, i) => { cx.globalAlpha = 0.8 * (1 - (i + 1) / 8); cx.beginPath(); cx.paths = path; cx.stroke(); });
+  for (const [[look, shade, f], x, y, cos, sin] of stamped) {
+    if (shade) { cx.globalAlpha = 0.2; cx.stamp(shade, x + 3, y + 6, cos * f, sin * f); }
+    cx.globalAlpha = shade ? 1 : 0.85; cx.stamp(look, x, y, cos * f, sin * f);
   }
-  plain(); cx.globalAlpha = 1;
+  cx.globalAlpha = 1;
   const flow = (path, style, width, dash, speed) => { cx.beginPath(); path(); cx.strokeStyle = style; cx.lineWidth = width; cx.setLineDash(dash); cx.lineDashOffset = -now / speed; cx.stroke(); cx.setLineDash([]); };
   if ((sel?.type === 'ideas' || picking) && ideas) for (const r of ideas) if (r.route === null) for (const c of curves({ ...r, airline: 1 })) flow(() => bend(cx, c), color, 2.5, [3, 8], 40);
   if (sel?.type === 'plan') for (const c of curves({ a: sel.a, b: sel.b, airline: S.me })) for (const [style, width] of [['#fff', 7], ['#17233f', 3.5]]) flow(() => bend(cx, c), style, width, [14, 11], 40);
@@ -350,7 +386,7 @@ function float(i, v) {
 /** Which airports to draw: smaller ones appear as you zoom in. */
 let shown = [], inRange = new Set();
 function pickShown() {
-  const k = view.k, least = k < 330 ? 7 : k < 520 ? 5 : k < 800 ? 3 : k < 1250 ? 1.9 : 0, served = new Set(), mine = new Set(S.growth.hubs.map(h => h.airport));
+  const k = tapeK, least = k < 330 ? 7 : k < 520 ? 5 : k < 800 ? 3 : k < 1250 ? 1.9 : 0, served = new Set(), mine = new Set(S.growth.hubs.map(h => h.airport));
   for (const r of S.routes) for (const i of [r.a, r.b]) if (r.airline === S.me) mine.add(i); else if (showRivals) served.add(i);
   if (sel?.type === 'airport') mine.add(sel.i);
   for (const [h] of offLimits()) mine.add(h);
@@ -364,10 +400,10 @@ function pickShown() {
 }
 function drawSpots() {
   const cx = new Tape(); pickShown();
-  const color = S.airlines[S.me].color, hubs = new Set(S.growth.hubs.map(h => h.airport)), mine = new Set(mineRoutes().flatMap(r => [r.a, r.b])), small = Math.max(0.75, Math.min(1.1, view.k / 700));
+  const color = S.airlines[S.me].color, hubs = new Set(S.growth.hubs.map(h => h.airport)), mine = new Set(mineRoutes().flatMap(r => [r.a, r.b])), small = Math.max(0.75, Math.min(1.1, tapeK / 700));
   const radius = i => (hubs.has(i) ? 9 : 6) * small, circle = (x, y, r) => { cx.beginPath(); cx.arc(x, y, r, 0, 7); };
   // Labels keep clear of dots and of each other.
-  const dots = shown.map(i => [i, at(i)[0] * view.k, at(i)[1] * view.k]);
+  const dots = shown.map(i => [i, at(i)[0] * tapeK, at(i)[1] * tapeK]);
   const taken = dots.map(([i, x, y]) => { const q = radius(i) + 1; return [x - q, y - q, 2 * q, 2 * q]; });
   for (const [i, x, y] of [...dots].reverse()) {
     const a = S.airports[i], rad = radius(i), own = hubs.has(i) || mine.has(i); cx.part(x - 24, y - 24, x + 24, y + 24);
@@ -837,9 +873,13 @@ function shopHtml() {
       ${locked ? note(`Unlocks at the ${WORLD.stages[k.stage]} stage.`, '', 'lock') : `<div class="row"><div class="count">${btn('stock', '−', { n: Math.max(1, shop.n - 1) }, '', shop.n < 2)}<b>${shop.n}</b>${btn('stock', '+', { n: Math.min(20, shop.n + 1) })}</div>${btn('buy_planes', `${icon('plane')} Buy ${usd(total)}`, { kind: k.kind, count: shop.n }, 'green', short > 0)}</div><p class="dim">${short > 0 ? `You’re ${usd(short)} short.` : 'Delivered in 6 days. New planes wait in your fleet until you give them a route.'}</p>`}</div></div></div>`;
 }
 
-function render() {
+let rendered = 0;
+/** `auto`: only the day changed. At top speed, open panels then catch up less often: nobody can read three pages a second. */
+function render(auto) {
   if (!S) return;
   dirty = true;
+  if (auto === true && S.speed === 3 && sel && performance.now() - rendered < 700) return;
+  rendered = performance.now();
   const page = sel ? PAGES[sel.type]?.() : null;
   if (sel && !page) { sel = null; trail = []; }
   $('panel').hidden = !page; document.body.classList.toggle('open', !!page); document.body.classList.toggle('picking', !!picking);
@@ -897,7 +937,7 @@ function card() {
   const me = S.airlines[S.me], s = S.self, g = S.growth, done = g.goals.length ? g.goals.reduce((n, q) => n + Math.min(1, q.have / q.need), 0) / g.goals.length : 1;
   paint('card', `${logo(me)}<h2>${esc(me.name)}</h2><small>${g.stage_name} airline</small><span class="cash ${s.cash < 0 ? 'bad' : ''}">${usd(s.cash)} <small style="display:inline">${gain(s.net)}/day</small></span><span class="stars">${stars(me.rep)}</span>${prog(done, 'var(--blue)')}`);
 }
-function update() {
+function update(auto) {
   if (!S) return;
   const me = S.airlines[S.me], s = S.self, g = S.growth;
   document.documentElement.style.setProperty('--me', me.color);
@@ -920,7 +960,7 @@ function update() {
     if (n.kind === 'war' || n.kind === 'betrayal' ? n.text.includes(me.name) : ['incident', 'politics', 'card', 'career', 'research', 'trophy', 'cargo', 'star'].includes(n.kind) ? n.who === S.me : n.kind === 'world') toast(n.text);
   seenNews = newest;
   if (S.finished || s.card) shop = null;
-  modal(); render();
+  modal(); render(auto);
 }
 
 // ---- modals -----------------------------------------------------------------
@@ -1022,5 +1062,5 @@ addEventListener('resize', resize);
   resize(); requestAnimationFrame(draw);
   WORLD = await (await fetch('/api/world')).json();
   for (const k of WORLD.kinds) k.cargo = k.class === 'freighter';
-  await poll(); setInterval(poll, 250); setInterval(() => { if (S && S.version !== asOf) { asOf = S.version; refresh(); } }, 1500);
+  await follow(); setInterval(() => { if (S && S.version !== asOf) { asOf = S.version; refresh(); } }, 1500);
 })();
