@@ -65,11 +65,11 @@ function toast(text, err) {
 const TAU = Math.PI * 2;
 const merc = (lon, lat) => [lon * Math.PI / 180, -Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360))];
 const wrap = x => ((x + Math.PI) % TAU + TAU) % TAU - Math.PI;
-let lands = null, disputed = null, W = 0, H = 0, mode = 'plain';
+let W = 0, H = 0, mode = 'plain';
 const MODES = { plain: 'Plain map', airlines: 'Who’s dominant', relations: 'Who likes you' };
 function resize() {
   const d = Math.min(2, devicePixelRatio || 1); W = innerWidth; H = innerHeight;
-  sky.cv.width = W * d; sky.cv.height = H * d; land.v = null; dirty = true;
+  for (const l of [sky, land]) { l.cv.width = W * d; l.cv.height = H * d; } land.shown = null; dirty = true;
   if (!view) globe();
   look(view.k);
 }
@@ -96,9 +96,9 @@ const place = i => { const [x, y] = at(i); return [wrap(x - view.x) * view.k + W
 const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 const mix = (a, b, t) => { const p = rgb(a), q = rgb(b); return `rgb(${p.map((v, i) => Math.round(v + (q[i] - v) * t)).join()})`; };
 
-function landColor(c) {
-  const paper = '#fdf5e2', s = S && c.c >= 0 && S.countries[c.c];
-  if (!s) return paper;
+/** The colour of a country's land in the current map mode. */
+function landColor(s) {
+  const paper = '#fdf5e2';
   if (mode === 'airlines' && s.leader !== null) return mix(paper, S.airlines[s.leader].color, 0.42);
   if (mode === 'relations' && Math.abs(s.opinion) > 2) return mix(paper, s.opinion > 0 ? '#1f9a5c' : '#d0304a', Math.min(0.75, 0.15 + Math.abs(s.opinion) / 90));
   return paper;
@@ -108,7 +108,7 @@ function landColor(c) {
 // screen: panning only slides them, and they're redrawn when something on them changes. Whatever moves is on `sky`.
 const PAD = 1.4;
 const layer = id => ({ cv: $(id), cx: $(id).getContext('2d'), v: null, pad: PAD });
-const land = { ...layer('land'), key: '', still: 0 }, lines = layer('lines'), spots = layer('spots'), sky = layer('sky');
+const land = { cv: $('land'), cx: $('land').getContext('2d', { alpha: false }), still: 0 }, lines = layer('lines'), spots = layer('spots'), sky = layer('sky');
 let cx = sky.cx, dirty = true, drawn = null; // `dirty`: the lines or airports changed. `drawn`: the view `sky` was last drawn for
 const ratio = () => Math.min(2, devicePixelRatio || 1);
 /** Put a layer where the map is now. False if it no longer covers the screen. */
@@ -125,48 +125,50 @@ function begin(l, pad = PAD) {
   l.cx.setTransform(d, 0, 0, d, 0, 0); l.cx.clearRect(0, 0, w, h); l.v = { ...view };
   return [l.cx, w, h];
 }
+// The land is cut into square tiles. land.js draws them in the background, once per zoom level, so dragging only copies
+// pictures and never waits. Under them lies one rough picture of the whole world, so there's never a hole.
+const TILE = 512, painter = new Worker('/land.js'), old = { tiles: new Map(), k: 0 };
+let tiles = new Map(), world = null, batch = 0, sought = '';
+painter.onmessage = ({ data: m }) => {
+  if (m.world) { world?.pic.close(); world = m.world; land.shown = null; return; }
+  if (m.batch !== batch) return m.pic.close();
+  tiles.set(m.key, m.pic); land.shown = null;
+};
+const drop = m => { for (const t of m.values()) t.close(); m.clear(); };
 function drawLand(now) {
-  if (!lands) return;
-  const want = `${mode}|${S && mode !== 'plain' ? S.countries.map(c => mode === 'airlines' ? c.leader ?? '' : Math.round(c.opinion / 5)).join() : ''}`;
+  const d = ratio(), paints = S && mode !== 'plain' ? S.countries.map(landColor) : [], look = d + paints.join();
   if (land.lk !== view.k) { land.still = now; land.lk = view.k; }
-  const covers = land.v && slide(land);
-  // While you zoom the old picture is stretched; it's sharpened once you stop.
-  if (!land.v || land.key !== want || (land.v.k !== view.k && now - land.still > 90) || (!covers && now - (land.at || 0) > 250)) { paintLand(); land.key = want; land.at = now; slide(land); }
-}
-function paintLand() {
-  const [g, w, h] = begin(land), k = view.k, level = k < 420 ? 0 : k < 1500 ? 1 : 2;
-  const sea = g.createLinearGradient(0, 0, 0, h); sea.addColorStop(0, '#66b5ee'); sea.addColorStop(0.55, '#4c9fdf'); sea.addColorStop(1, '#3a8ad2');
-  g.fillStyle = sea; g.fillRect(0, 0, w, h);
-  // Grid of meridians and parallels.
-  g.strokeStyle = '#ffffff1c'; g.lineWidth = 1; g.beginPath();
-  const step = k > 1400 ? 5 : k > 500 ? 10 : 20;
-  for (let lon = -180; lon < 180; lon += step) for (const n of [-1, 0, 1]) { const x = (lon * Math.PI / 180 + n * TAU - view.x) * k + w / 2; if (x > 0 && x < w) { g.moveTo(x, 0); g.lineTo(x, h); } }
-  for (let lat = -60; lat <= 80; lat += step) { const y = (merc(0, lat)[1] - view.y) * k + h / 2; if (y > 0 && y < h) { g.moveTo(0, y); g.lineTo(w, y); } }
-  g.stroke();
-  for (const n of [-1, 0, 1]) {
-    const left = view.x - w / 2 / k - n * TAU, right = view.x + w / 2 / k - n * TAU, top = view.y - h / 2 / k, bottom = view.y + h / 2 / k;
-    if (left > Math.PI || right < -Math.PI) continue;
-    const near = lands.filter(c => !(c.b[0] > right || c.b[2] < left || c.b[1] > bottom || c.b[3] < top)), allLand = new Path2D(), coast = new Path2D();
-    for (const c of near) { allLand.addPath(c.path[level]); coast.addPath(c.path[level + 3]); }
-    g.save(); g.translate(w / 2, h / 2); g.scale(k, k); g.translate(n * TAU - view.x, -view.y); g.lineJoin = 'round';
-    // Shallow water around the coasts.
-    for (const [px, a] of [[16, '#ffffff1a'], [8, '#ffffff26']]) { g.strokeStyle = a; g.lineWidth = px / k; g.stroke(coast); }
-    g.save(); g.translate(0, 3 / k); g.strokeStyle = g.fillStyle = '#cdbb93'; g.lineWidth = 1.5 / k; g.fill(allLand, 'evenodd'); g.stroke(allLand); g.restore();
-    for (const c of near) { g.fillStyle = landColor(c); g.fill(c.path[level], 'evenodd'); g.strokeStyle = '#dccfb0'; g.lineWidth = 1 / k; g.stroke(c.path[level]); }
-    g.strokeStyle = '#6f6248'; g.lineWidth = 1.2 / k; g.setLineDash([4 / k, 4 / k]); g.stroke(disputed); g.setLineDash([]);
-    g.restore();
-    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#8a7a5699';
-    for (const c of lands) {
-      const wide = (c.big[2] - c.big[0]) * k, x = (c.at[0] + n * TAU - view.x) * k + w / 2, y = (c.at[1] - view.y) * k + h / 2;
-      if (x < 0 || x > w || y < 0 || y > h) continue;
-      const size = Math.min(22, wide / c.name.length * 0.9); if (size < 9) continue;
-      g.font = `700 ${size}px Figtree, system-ui`; if ('letterSpacing' in g) g.letterSpacing = `${size * 0.16}px`;
-      if (g.measureText(c.name).width < wide * 0.95) g.fillText(c.name, x, y);
-      if ('letterSpacing' in g) g.letterSpacing = '0px';
-    }
+  // While you zoom the old tiles are stretched. New ones are drawn once you stop, over the old until they're all there.
+  if (land.look !== look || land.k !== view.k && now - land.still > 90) {
+    if (tiles.size) { drop(old.tiles); old.tiles = tiles; old.k = land.k; tiles = new Map(); }
+    if (land.look !== look) painter.postMessage({ paints, d });
+    land.look = look; land.k = view.k; batch++; sought = ''; land.shown = null;
   }
+  // Keep counting past the date line, so crossing it doesn't throw the tiles away.
+  land.x = (land.x ?? view.x) + wrap(view.x - (land.x ?? view.x));
+  const ox = Math.round(W / 2 - land.x * view.k), oy = Math.round(H / 2 - view.y * view.k);
+  const span = k => { const size = TILE * view.k / k; return { size, x0: Math.floor(-ox / size), x1: Math.floor((W - ox) / size), y0: Math.floor(-oy / size), y1: Math.floor((H - oy) / size) }; };
+  const { x0, x1, y0, y1 } = span(land.k); let holes = false;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (!tiles.has(`${x},${y}`)) holes = true;
+  const want = `${batch}|${x0},${x1},${y0},${y1}`;
+  if (land.k === view.k && sought !== want) {
+    // Ask for what's missing, nearest the middle first, with a ring around the screen for the next drag.
+    sought = want; const mx = (x0 + x1) / 2, my = (y0 + y1) / 2, list = [], off = ([x, y]) => (x < x0 || x > x1 || y < y0 || y > y1 ? 1e3 : 0) + Math.hypot(x - mx, y - my);
+    for (let y = y0 - 1; y <= y1 + 1; y++) for (let x = x0 - 1; x <= x1 + 1; x++) if (!tiles.has(`${x},${y}`)) list.push([x, y]);
+    painter.postMessage({ batch, k: land.k, list: list.sort((p, q) => off(p) - off(q)) });
+    const most = 2.5 * (x1 - x0 + 3) * (y1 - y0 + 3);
+    if (tiles.size > most) for (const [key, t] of tiles) { const [x, y] = key.split(',').map(Number); if (tiles.size > most / 2 && (x < x0 - 1 || x > x1 + 1 || y < y0 - 1 || y > y1 + 1)) { t.close(); tiles.delete(key); } }
+  }
+  const spot = `${ox},${oy},${view.k},${W},${H}`; if (land.shown === spot) return; land.shown = spot;
+  const g = land.cx; g.setTransform(d, 0, 0, d, 0, 0);
+  // Rounding both edges keeps neighbours touching.
+  const lay = (set, k) => { const { size, x0, x1, y0, y1 } = span(k); for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const t = set.get(`${x},${y}`); if (!t) continue; const l = Math.round(ox + x * size), u = Math.round(oy + y * size); g.drawImage(t, l, u, Math.round(ox + (x + 1) * size) - l, Math.round(oy + (y + 1) * size) - u); } };
+  if (holes) {
+    if (world) { const w = TAU * view.k, h = world.h * view.k; for (let x = ox - Math.PI * view.k - Math.ceil((ox - Math.PI * view.k) / w) * w; x < W; x += w) g.drawImage(world.pic, x, oy + world.y * view.k, w, h); }
+    if (old.k) lay(old.tiles, old.k);
+  } else if (old.tiles.size) drop(old.tiles);
+  lay(tiles, land.k);
 }
-
 const at = i => { const a = WORLD.airports[i]; return a.m || (a.m = merc(a.lon, a.lat)); };
 /** A route's line on the map itself, with the box around it. It never changes, so it's worked out once. */
 const arcs = new Map();
@@ -228,11 +230,19 @@ function drawLines(pad) {
   for (const r of order) if (!losing(r) && !chosen(r)) drawRoute(g, r, w, h);
 }
 
+// How smoothly the map drags on this screen. After a longer drag it goes in the server's log.
+let beats = [], beat0 = 0;
+function smooth(now) {
+  if (drag?.moved) { if (beat0) beats.push(now - beat0); beat0 = now; return; }
+  if (beats.length > 5) { const all = beats.reduce((a, b) => a + b, 0), f = beats.sort((a, b) => a - b); if (all > 700) post('/api/smooth', { fps: Math.round(1000 * f.length / all), slow: Math.round(f[Math.floor(f.length * 0.95)]), worst: Math.round(f.at(-1)), w: W, h: H, ratio: ratio(), zoom: Math.round(view.k) }); }
+  beats = []; beat0 = 0;
+}
 function draw(now) {
   requestAnimationFrame(draw);
   const dt = Math.min(0.1, (now - lastFrame) / 1000); lastFrame = now;
   if (!view) return;
   if (!S && !drag) view.x = wrap(view.x + dt * 0.02);
+  smooth(now);
   drawLand(now);
   if (!S) { if (drawn) { for (const l of [lines, spots, sky]) { l.cx.setTransform(1, 0, 0, 1, 0, 0); l.cx.clearRect(0, 0, l.cv.width, l.cv.height); } drawn = null; dirty = true; } return; }
   // Lines and labels stay sharp while you zoom, so then they're redrawn every frame, but no wider than the screen.
@@ -927,20 +937,4 @@ addEventListener('resize', resize);
   WORLD = await (await fetch('/api/world')).json();
   for (const k of WORLD.kinds) k.cargo = k.class === 'freighter';
   await poll(); setInterval(poll, 250); setInterval(() => { if (S && S.version !== asOf) { asOf = S.version; refresh(); } }, 1500);
-  const [shapes, lines] = await Promise.all(['/countries.json', '/borders.json'].map(async f => (await fetch(f)).json()));
-  // Three levels of detail. Points snap to a grid about half a pixel wide, so neighbours still share a border.
-  // The last three are rougher still, for the glow along each level's coasts.
-  const GRID = [0.0012, 0.00033, 0, 0.01, 0.0035, 0.001];
-  const ready = shapes.map(s => {
-    const path = GRID.map(() => new Path2D()), b = [9, 9, -9, -9]; let big = b, most = 0;
-    for (const poly of s.p) {
-      const box = [9, 9, -9, -9];
-      for (const ring of poly) { const pts = ring.map(p => merc(...p)); GRID.forEach((grid, l) => { let ox, oy, n = 0; for (let [x, y] of pts) { if (grid) { x = Math.round(x / grid) * grid; y = Math.round(y / grid) * grid; if (x === ox && y === oy) continue; } path[l][n++ ? 'lineTo' : 'moveTo'](x, y); ox = x; oy = y; } path[l].closePath(); }); for (const [x, y] of pts) { box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y); } }
-      const area = (box[2] - box[0]) * (box[3] - box[1]); if (area > most) { most = area; big = box; }
-      for (const i of [0, 1]) { b[i] = Math.min(b[i], box[i]); b[i + 2] = Math.max(b[i + 2], box[i + 2]); }
-    }
-    return { c: s.c, name: s.n.toUpperCase(), at: merc(s.x, s.y), path, b, big };
-  });
-  disputed = new Path2D(); for (const l of lines) l.forEach((p, i) => disputed[i ? 'lineTo' : 'moveTo'](...merc(...p)));
-  lands = ready;
 })();

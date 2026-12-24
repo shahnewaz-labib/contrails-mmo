@@ -197,6 +197,7 @@ impl Room {
                         self.pairing = Some(Pairing { code: code.clone(), seat: me, until: Instant::now() + Duration::from_secs(300), tries: 0 });
                         return Ok(json!({"code": code}));
                     }
+                    "/api/smooth" => println!("drag {v}"),
                     "/api/speed" => {
                         if !self.is_human(me) && !self.humans().is_empty() { return no(403, "People set the speed in this game"); }
                         let Some(s) = v["speed"].as_u64().filter(|&s| s <= 3) else { return no(400, "Speed is 0 to 3") };
@@ -332,6 +333,7 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
         (Method::Get, "/") => file(include_bytes!("../web/index.html"), "text/html; charset=utf-8"),
         (Method::Get, "/app.js") => file(include_bytes!("../web/app.js"), "text/javascript; charset=utf-8"),
         (Method::Get, "/art.js") => file(include_bytes!("../web/art.js"), "text/javascript; charset=utf-8"),
+        (Method::Get, "/land.js") => file(include_bytes!("../web/land.js"), "text/javascript; charset=utf-8"),
         (Method::Get, "/style.css") => file(include_bytes!("../web/style.css"), "text/css; charset=utf-8"),
         (Method::Get, "/figtree.woff2") => file(include_bytes!("../web/figtree.woff2"), "font/woff2"),
         (Method::Get, "/borders.json") => file(include_bytes!("../web/borders.json"), "application/json"),
@@ -355,7 +357,7 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
                 },
             })
         }
-        (Method::Post, "/api/join" | "/api/leave" | "/api/release" | "/api/pair" | "/api/new" | "/api/speed" | "/api/cmd") => {
+        (Method::Post, "/api/join" | "/api/leave" | "/api/release" | "/api/pair" | "/api/new" | "/api/speed" | "/api/smooth" | "/api/cmd") => {
             let mut text = String::new();
             let read = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 65536), &mut text);
             send(match serde_json::from_str::<Value>(&text) {
