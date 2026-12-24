@@ -16,7 +16,7 @@ const SAVE: &str = "save.json";
 /// Real seconds per game day at speed 1, 2, 3.
 const DAY_SECS: [f64; 3] = [3.0, 1.0, 0.35];
 /// Names this version of the page, so one left open can tell it's out of date.
-static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| mark(&[include_bytes!("../web/index.html").as_slice(), include_bytes!("../web/app.js"), include_bytes!("../web/art.js"), include_bytes!("../web/land.js"), include_bytes!("../web/style.css")].concat()));
+static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| mark(&[include_bytes!("../web/index.html").as_slice(), include_bytes!("../web/app.js"), include_bytes!("../web/art.js"), include_bytes!("../web/land.js"), include_bytes!("../web/ink.js"), include_bytes!("../web/style.css")].concat()));
 fn mark(bytes: &[u8]) -> String { format!("{:016x}", bytes.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))) }
 
 const SAVE_EVERY: Duration = Duration::from_secs(5);
@@ -340,6 +340,7 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
         (Method::Get, "/app.js") => file(include_bytes!("../web/app.js"), "text/javascript; charset=utf-8"),
         (Method::Get, "/art.js") => file(include_bytes!("../web/art.js"), "text/javascript; charset=utf-8"),
         (Method::Get, "/land.js") => file(include_bytes!("../web/land.js"), "text/javascript; charset=utf-8"),
+        (Method::Get, "/ink.js") => file(include_bytes!("../web/ink.js"), "text/javascript; charset=utf-8"),
         (Method::Get, "/style.css") => file(include_bytes!("../web/style.css"), "text/css; charset=utf-8"),
         (Method::Get, "/figtree.woff2") => file(include_bytes!("../web/figtree.woff2"), "font/woff2"),
         (Method::Get, "/borders.json") => file(include_bytes!("../web/borders.json"), "application/json"),
