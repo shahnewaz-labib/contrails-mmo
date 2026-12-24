@@ -31,9 +31,9 @@ it. Starting a new game keeps the old one as `save-previous.json`.
 unlocks bigger aircraft. Major opens freight and a second hub, Global a third, World-Class up to five.
 
 **Hubs.** Every route starts at one of your hubs. You own the terminal there, so your routes need no slot at that end.
-The bank lends against what your planes would sell for. Interest climbs from 8% to 25% a year as you near your limit, and 2% of the debt falls due each month. Go over the limit and it calls in the loan: 30 days to fix it, or it takes planes. Thirty days in a row below zero is bankruptcy.
-
 Hubs can be upgraded for +4% and then +10% income on every route that touches them.
+
+**Loans.** The bank lends against what your planes would sell for. Interest climbs from 8% to 25% a year as you near your limit, and 2% of the debt falls due each month. Go over the limit and it calls in the loan: 30 days to fix it, or it takes planes. Thirty days in a row below zero is bankruptcy.
 
 **Connecting travellers.** People change planes at your hubs if there are empty seats on both flights, the trip is over
 450 km, the detour is under 1.5 times the direct distance, and you don't already fly it direct.
