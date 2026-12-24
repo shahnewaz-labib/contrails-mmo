@@ -573,14 +573,16 @@ async function refresh() {
   }
 }
 const painted = {};
-let missed = false;
+let missed = false, repainting = false;
 function released() { pressing = false; if (missed) { missed = false; if (S) update(); } }
 function paint(id, html) {
   if (painted[id] === html) return;
   if (pressing && html) { missed = true; return; } // never swap a button out mid-click: catch up when it ends
   painted[id] = html;
   const at = [...$(id).querySelectorAll('[data-scroll]')].map(e => [e.dataset.scroll, e.scrollTop]), had = document.activeElement?.closest?.('#' + id) && document.activeElement.dataset.act + document.activeElement.dataset.args;
-  $(id).innerHTML = html;
+  const typed = [...$(id).querySelectorAll('input[type=text]')].filter(e => e === document.activeElement || (e.dataset.keep && e.value !== e.defaultValue)).map(e => ({ id: e.id, value: e.value, on: e === document.activeElement, from: e.selectionStart, to: e.selectionEnd }));
+  repainting = true; $(id).innerHTML = html; repainting = false;
+  for (const t of typed) { const e = $(t.id); if (!e) continue; e.value = t.value; if (t.on) { e.focus({ preventScroll: true }); e.setSelectionRange(t.from, t.to); } }
   for (const [key, top] of at) { const e = $(id).querySelector(`[data-scroll="${key}"]`); if (e) e.scrollTop = top; }
   if (had) [...$(id).querySelectorAll('button')].find(b => b.dataset.act + b.dataset.args === had)?.focus({ preventScroll: true });
 }
@@ -607,6 +609,16 @@ const city = i => esc(WORLD.airports[i].city);
 const reg = p => `${S.airlines[S.me].code}-${String(p.no).padStart(3, '0')}`;
 const TIERS = [['Budget', 0.8, 'Fills seats. Earns less from each.'], ['Recommended', 1, 'A fair price for the distance.'], ['Premium', 1.25, 'Earns more per seat. Fewer may book.']];
 const SERVICE = [['Basic', 'basic', 3, 'Cheap to run. Drags your rating down.'], ['Comfort', 'comfort', 9, 'Balanced. Happier passengers.'], ['Premium', 'premium', 20, 'Pulls in passengers and lifts your rating.']];
+/** A price you can type, next to the ready-made ones. */
+const fareBox = (id, base, fare, route) => `<label class="money">$<input type="text" inputmode="decimal" autocomplete="off" aria-label="Your own price" id="${id}" value="${Math.round(base * fare)}" data-base="${base}" ${route === undefined ? '' : `data-route="${route}"`}></label>`;
+const fareSpan = base => `$${Math.ceil(base * 0.5).toLocaleString('en')} to $${Math.floor(base * 1.6).toLocaleString('en')}`;
+/** What the bank would add to cover `cost`: 0 if nothing, null if it refuses. Same sum as the server's. */
+const loanFor = cost => { const short = cost - S.self.cash; return short <= 0 ? 0 : short > S.self.credit ? null : Math.min(short + 1e6, S.self.credit); };
+/** Who you promised not to fly this pair, or not to open a hub here: an airline's index, or -1. */
+const promised = test => S.airlines.findIndex(l => l.deals.some(d => d.deal === 'non_compete' && d.you_stay && test(d.you_stay)));
+const barred = (a, b) => promised(s => s.routes.some(([x, y]) => x === Math.min(a, b) && y === Math.max(a, b))), barredHub = i => promised(s => s.hub === i);
+const pactLeft = i => S.airlines[i].deals.find(d => d.deal === 'non_compete').ends_in;
+const breakPact = (i, what) => note(`Your non-compete with ${esc(S.airlines[i].name)} rules out ${what} for ${pactLeft(i)} more days.`, 'bad', 'alert') + btn('break_deal', 'Break the non-compete', { with: i, deal: 'non_compete' }, 'red full');
 const mineRoutes = () => S.routes.filter(r => r.airline === S.me);
 /** Routes read outward from the hub. */
 const ends = r => S.growth.hubs.some(h => h.airport === r.b) && !S.growth.hubs.some(h => h.airport === r.a) ? [r.b, r.a] : [r.a, r.b];
@@ -687,13 +699,13 @@ const PAGES = {
         + (hubs.length > 1 ? `<small class="dim">Fly from</small>${seg('replan', a, hubs.filter(h => h.airport !== b).map(h => [h.airport, code(h.airport), { a: h.airport, kind: null }]))}` : '')
         + (S.growth.stage >= 3 ? seg('replan', cargo, [[false, 'Passengers', { cargo: false, kind: null }], [true, 'Freight', { cargo: true, kind: null }]]) : ''))
       + `<div class="grid2">${[['Demand', `${chip(high[0], high[1])} <small>${people(q.demand)} ${cargo ? 'tonnes' : 'people'}/day</small>`], ['Competition', foes.length ? chip(foes.length > 1 ? 'High' : 'Medium', foes.length > 1 ? 'red' : 'gold') : chip('None', 'green')], ['Distance', `<b>${Math.round(q.km).toLocaleString('en')} km</b>`], ['Slot fees', `<b>${q.fee === null ? '–' : q.fee ? usd(q.fee) : 'Free'}</b>`]].map(([t, v]) => box(`<small>${t}</small><div>${v}</div>`)).join('')}</div>`
-      + (q.error ? note(esc(q.error) + '.', 'bad', 'alert') : (foes.length ? note(`${esc(foes.join(', '))} already fl${foes.length > 1 ? 'y' : 'ies'} this. They won’t like it.`, 'bad', 'flame') : note('Nobody flies this yet.', 'ok', 'star'))
+      + (q.error ? (barred(a, b) >= 0 ? breakPact(barred(a, b), 'this route') : note(esc(q.error) + '.', 'bad', 'alert')) : (foes.length ? note(`${esc(foes.join(', '))} already fl${foes.length > 1 ? 'y' : 'ies'} this. They won’t like it.`, 'bad', 'flame') : note('Nobody flies this yet.', 'ok', 'star'))
         + (q.connecting > 1 ? note(`Up to ${people(q.connecting)} travellers a day would change planes at ${code(a)} to use this route.`, 'ok', 'hub') : '')),
       foot: btn('step', 'Continue', { step: 2 }, 'orange', !!q.error) };
     if (step === 2) return { ...top, html: steps + box(`<h3>Choose a plane</h3><p>Bigger isn’t better. Match the ${cargo ? 'space' : 'seats'} to the demand.</p>`) + (opts.slice(0, sel.all ? 99 : 4).map(k => planeRow(k, opts, 'replan', { kind: k.kind }, k.kind === sel.kind)).join('') || note(`None of the planes you can buy reach that far. ${S.growth.stage < 5 ? `Longer-range ones unlock at the ${WORLD.stages[S.growth.stage + 1]} stage.` : ''}`, 'bad', 'lock'))
       + (opts.length > 4 && !sel.all ? btn('replan', `Show all ${opts.length}`, { all: true }) : ''), foot: btn('step', 'Back', { step: 1 }) + btn('step', 'Continue', { step: 3 }, 'orange', !k) };
     const total = k.price + (q.fee || 0), tier = TIERS.find(t => t[1] === sel.fare), sv = SERVICE.find(s => s[1] === sel.service);
-    return { ...top, html: steps + box(`<h3>${cargo ? 'Freight rate' : 'Ticket price'}</h3>${seg('replan', sel.fare, TIERS.map(t => [t[1], `${t[0]}<small>$${Math.round(q.fare * t[1]).toLocaleString('en')}</small>`, { fare: t[1] }]))}<p>${cargo ? ['Fills the hold. Earns less per tonne.', 'A fair rate for the distance.', 'Earns more per tonne. Fewer may ship.'][TIERS.indexOf(tier)] : tier[2]}</p>`)
+    return { ...top, html: steps + box(`<h3>${cargo ? 'Freight rate' : 'Ticket price'}</h3>${seg('replan', sel.fare, TIERS.map(t => [t[1], `${t[0]}<small>$${Math.round(q.fare * t[1]).toLocaleString('en')}</small>`, { fare: t[1] }]))}<div class="row"><span class="dim">Your own price<br><small>${fareSpan(q.fare)}</small></span>${fareBox('fare-plan', q.fare, sel.fare)}</div><p>${!tier ? '' : cargo ? ['Fills the hold. Earns less per tonne.', 'A fair rate for the distance.', 'Earns more per tonne. Fewer may ship.'][TIERS.indexOf(tier)] : tier[2]}</p>`)
       + (cargo ? '' : box(`<h3>Cabin service</h3>${seg('replan', sel.service, SERVICE.map(s => [s[1], `${s[0]}<small>$${s[2]} a seat</small>`, { service: s[1] }]))}<p>${sv[3]}</p>`))
       + box(`<div class="row"><b>~${people(k.pax + k.linked)} ${cargo ? 'tonnes' : 'passengers'} a day</b><b class="good">${Math.round(k.load * 100)}% full</b></div>${prog(k.load, '#1aa867')}${row('Profit a day', gain(k.profit))}${k.feeds > 1000 ? row('…of which on your other routes', gain(k.feeds)) : ''}${row('Head office, already taken off', `${usd(k.office)} a day`)}${k.linked > 1 ? row('Changing planes at your hub', people(k.linked)) : ''}${row('Flight time', `${k.hours.toFixed(1)} h`)}${row(esc(k.name), k.price ? usd(k.price) : 'already yours')}${row('Slot fees', q.fee ? usd(q.fee) : 'free')}`, k.profit > 0 ? 'mint' : 'rose')
       + (k.short ? note(k.loan === null ? `You’re ${usd(k.short)} short, and the bank won’t lend that much.` : `You’re ${usd(k.short)} short. The bank will lend you ${usd(k.loan)} at 10% a year.`, 'bad', 'coin') : ''),
@@ -712,7 +724,7 @@ const PAGES = {
       + (r.cargo ? '' : box(`<b>Connecting travellers</b><p>${r.linked > 1 ? `${people(r.linked)} people a day change planes at your hub to use this route.${r.feeds > 1000 ? ` They also pay ${usd(r.feeds)} a day on your other routes.` : ''}` : 'None. They need empty seats here and another route from the same hub, over 450 km apart.'}</p>`, 'mint'))
       + box(`<h3>${r.cargo ? 'Freight rate' : 'Ticket price'}${r.fare < r.set_fare ? ` <span class="bad">$${Math.round(r.price)} in the fare war</span>` : ''}</h3>`
         + seg('set_fare', r.auto || r.matching ? null : tier?.[1], TIERS.map(t => [t[1], `${t[0]}<small>$${Math.round(base * t[1]).toLocaleString('en')}</small>`, { route: r.id, fare: t[1] }]))
-        + `<div class="row"><span class="dim">Fine tune</span><span>$<span id="fareval">${Math.round(base * r.set_fare)}</span></span></div><input type="range" aria-label="Fare" id="fare" min="0.5" max="1.6" step="0.01" value="${r.set_fare}" data-base="${base}" data-route="${r.id}">`
+        + `<div class="row"><span class="dim">Your own price<br><small>${fareSpan(base)}</small></span>${fareBox(`fare-${r.id}`, base, r.set_fare, r.id)}</div><input type="range" aria-label="Fare" id="fare" min="0.5" max="1.6" step="0.01" value="${r.set_fare}" data-base="${base}" data-route="${r.id}">`
         + `<div class="acts">${foes.length ? btn('set_match', r.matching ? '✓ Matching cheapest rival' : 'Match cheapest rival', { route: r.id, on: !r.matching }) : ''}${auto ? btn('set_auto', r.auto ? `✓ Setting its own ${r.cargo ? 'rate' : 'fare'}` : `Let it set its own ${r.cargo ? 'rate' : 'fare'}`, { route: r.id, on: !r.auto }) : ''}</div>`
         + (r.cargo ? '' : `<h3>Cabin service</h3>${seg('set_service', r.service, SERVICE.map(s => [s[1], `${s[0]}<small>$${s[2]} a seat</small>`, { route: r.id, service: s[1] }]))}<p>${SERVICE.find(s => s[1] === r.service)[3]}</p>`))
       + (foes.length ? label('Rivals on this route') + list(against) : '')
@@ -750,8 +762,8 @@ const PAGES = {
     const done = g.goals.filter(q => q.have >= q.need).length;
     if (tab === 'hubs') return { ...top, html: tabs + hubsHtml() };
     if (tab === 'research') return { ...top, html: tabs + researchHtml() };
-    if (tab === 'money') { const pay = Math.min(10e6, s.debt), loan = Math.min(10e6, s.credit);
-      return { ...top, html: tabs + (s.red_days ? note(`Bankrupt in ${30 - s.red_days} days unless you get back above zero.`, 'bad', 'alert') : '') + box(`<h3>Bank</h3>${row('Cash', usd(s.cash))}${row('Debt, at 10% a year', usd(s.debt))}${row('They’ll lend you', usd(s.credit))}<div class="acts">${btn('borrow', `Borrow ${usd(loan)}`, { amount: loan }, '', loan < 1e5)}${btn('repay', `Repay ${usd(pay)}`, { amount: pay }, 'blue', pay < 1 || s.cash < pay)}</div>`)
+    if (tab === 'money') { const pay = Math.max(0, Math.min(s.cash, s.debt));
+      return { ...top, html: tabs + (s.red_days ? note(`Bankrupt in ${30 - s.red_days} days unless you get back above zero.`, 'bad', 'alert') : '') + box(`<h3>Bank</h3>${row('Cash', usd(s.cash))}${row('Debt, at 10% a year', usd(s.debt))}${row('They’ll lend you', usd(s.credit))}<div class="row"><span class="dim">Amount, in millions<br><small>or type 500k, 1.2b</small></span><label class="money">$<input type="text" autocomplete="off" aria-label="Amount in millions" id="amount" value="10" data-keep="1"></label></div><div class="acts">${btn('borrow', 'Borrow', { typed: true }, '', s.credit < 1)}${btn('repay', 'Repay', { typed: true }, 'blue', pay < 1)}</div>${s.debt >= 1 ? btn('repay', `Repay all you can<small>${usd(pay)}</small>`, { all: true }, 'green full', pay < 1) : ''}`)
         + box(`<h3>Where it comes from</h3>${row('Passenger routes', gain(mineRoutes().filter(r => !r.cargo).reduce((n, r) => n + r.profit, 0)) + '/day')}${row('Freight routes', gain(mineRoutes().filter(r => r.cargo).reduce((n, r) => n + r.profit, 0)) + '/day')}${row('Interest', gain(-s.debt * 0.1 / 365) + '/day')}`)
         + box(`<h3>Maintenance</h3>${seg('set_upkeep', s.upkeep, ['lean', 'standard', 'premium'].map(l => [l, l[0].toUpperCase() + l.slice(1), { level: l }]))}<p>${{ lean: 'Saves 30%. Then things start falling off.', standard: 'Planes stay in decent shape.', premium: 'Costs 25% more. Planes shine and passengers notice.' }[s.upkeep]}</p>`) }; }
     return { ...top, html: tabs + `<div class="hero" style="--c:${me.color}"><div>${logo(me, 84)}<div><h3>${esc(me.name)}</h3><p>${g.stage_name} airline</p><p>Based in ${city(me.home)}${g.hubs.length > 1 ? `, +${g.hubs.length - 1} hub${g.hubs.length > 2 ? 's' : ''}` : ''}</p><p>Worth ${usd(me.value)}${g.wings ? `, ${g.wings} Gold Wings` : ''}</p></div></div>${stats([['routes', me.routes], ['aircraft', me.planes], ['cities', cities], ['rating', stars(me.rep)]])}</div>`
@@ -815,7 +827,7 @@ const PAGES = {
     return { icon: 'hub', tint: hub ? 'green' : 'blue', title: `${a.code}, ${a.city}`, sub: c.name, html: (a.closed ? note(`Closed by storms for ${a.closed} more days`, 'bad', 'alert') : '') + (a.festive ? note(`Festival crowds for ${a.festive} more days`, 'ok', 'star') : '')
       + (hub ? note(`Your ${WORLD.hub_levels[hub.level].name.toLowerCase()}. You own the terminal, so you need no slots here.`, 'ok', 'hub') : box(`<h3>Slots</h3>${row('In use', `${a.used} of ${a.slots}${a.used >= a.slots ? ' <span class="bad">full</span>' : ''}`)}<div class="pips">${Array.from({ length: Math.max(a.slots, a.used) }, (_, i) => `<i style="${i < a.used ? 'background:#7f93ae' : ''}"></i>`).join('')}</div>${row('A slot costs you', a.held ? 'nothing, you hold one' : usd(a.fee))}`))
       + (q ? box(`<h3>Slot auction</h3>${row(q.leader === null ? 'Opening bid' : `${esc(S.airlines[q.leader].name)} leads`, usd(q.bid))}${row('Closes in', `${q.ends_in} days`)}${btn('bid', q.leader === S.me ? 'You’re winning' : `Bid ${usd(min)}`, { airport: a.code, amount: min }, 'green', !!hub || q.leader === S.me || min > S.self.cash)}`, 'sun') : '')
-      + (!hub && serve && g.hub_cost !== null ? (g.hubs.length < g.hub_limit ? btn('open_hub', `${icon('hub')} Open a hub here<small>${usd(g.hub_cost)}</small>`, { airport: a.code }, 'green', S.self.cash < g.hub_cost || c.opinion < 0) : '') : '')
+      + (!hub && serve && g.hub_cost !== null ? (g.hubs.length < g.hub_limit ? barredHub(sel.i) >= 0 ? breakPact(barredHub(sel.i), 'a hub here') : btn('open_hub', `${icon('hub')} Open a hub here<small>${usd(g.hub_cost)}</small>`, { airport: a.code }, 'green', S.self.cash < g.hub_cost || c.opinion < 0) : '') : '')
       + label('Who flies here') + (count.length ? list(count.map(([l, n, i]) => li(logo(l, 42), esc(l.name), l.hubs.includes(sel.i) ? 'Their hub' : '', `${n} route${n > 1 ? 's' : ''}`, i === S.me ? 'routes' : 'airline', { i })).join('')) : '<p class="dim">Nobody. Yet.</p>')
       + box(`<h3>${esc(c.name)}: ${mood(c.opinion)}</h3>${bar((c.opinion + 100) / 2, c.opinion < 0 ? '#c3203a' : '#1aa867', true)}${row('Monopoly heat', `${Math.round(c.heat)}%`)}${bar(c.heat, '#e06a1f')}${c.heat > 50 ? note('Regulators are building a case against you.', 'bad', 'capitol') : ''}${btn('lobby', c.lobby_in ? `Lobbied. Wait ${c.lobby_in} days` : `${icon('capitol')} Lobby them, $2.0M`, { country: a.country }, '', !!c.lobby_in || S.self.cash < 2e6)}`),
       foot: hub ? btn('pickroute', `${icon('plus')} New route from here`, { from: sel.i }, 'orange') : btn('fly_here', `${icon('route')} ${serve ? 'Your route here' : 'Fly here'}`, { b: sel.i }, 'orange') };
@@ -855,7 +867,7 @@ function hubsHtml() {
     return box(`<div class="photo big" style="height:120px"><svg width="100%" height="120" viewBox="0 0 440 120" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><g fill="#fff" opacity=".8"><ellipse cx="80" cy="24" rx="26" ry="8"/><ellipse cx="300" cy="16" rx="22" ry="6"/></g><path d="M112 84V50h14v34z" fill="#eef3f8"/><path d="M104 36h30l-4 15h-22z" fill="#33475f"/><rect x="150" y="54" width="${150 + h.level * 50}" height="32" fill="#7db4e2"/><rect x="142" y="48" width="${166 + h.level * 50}" height="7" fill="#f3f7fb"/><path d="M0 86h440v34H0z" fill="#8fa3b8"/><path d="M0 104h440" stroke="#fff" stroke-width="3" stroke-dasharray="20 14"/></svg></div><h3>${city(h.airport)}, ${code(h.airport)}</h3><p>${now.name}, ${n.length} route${n.length === 1 ? '' : 's'}${now.bonus ? `, +${Math.round(now.bonus * 100)}% income` : ''}</p>`
       + (next ? `<p>${next.name}: +${Math.round(next.bonus * 100)}% income on every route here, about <b class="good">+${usd(n.reduce((t, r) => t + r.pax * r.price, 0) * (next.bonus - now.bonus))}</b> a day right now.</p>${btn('upgrade_hub', `Upgrade<small>${usd(next.cost)}</small>`, { airport: code(h.airport) }, 'green', S.self.cash < next.cost)}` : chip('As good as it gets', 'gold', 'star')) + btn('pickroute', `${icon('plus')} New route from ${code(h.airport)}`, { from: h.airport })); }).join('')
     + label('Next hub') + (g.hub_cost === null ? note('You have every hub there is.', 'ok', 'star') : g.hubs.length >= g.hub_limit ? note(`Your next hub costs ${usd(g.hub_cost)} and opens at the ${WORLD.stages[WORLD.stage_hubs.findIndex(n => n > g.hubs.length)]} stage.`, '', 'lock')
-      : `<p class="dim">Costs ${usd(g.hub_cost)}. Pick a city you already serve, in a country that likes you.</p>` + list(places.map(i => { const c = S.countries[WORLD.airports[i].country]; return `<div class="li">${tint('hub', 'green')}<div><b>${city(i)}, ${code(i)}</b><small>${esc(c.name)}, ${mood(c.opinion)}</small></div>${btn('open_hub', 'Open hub', { airport: code(i) }, 'green', S.self.cash < g.hub_cost || c.opinion < 0)}</div>`; }).join('')));
+      : `<p class="dim">Costs ${usd(g.hub_cost)}. Pick a city you already serve, in a country that likes you.</p>` + list(places.map(i => { const c = S.countries[WORLD.airports[i].country]; return `<div class="li">${tint('hub', 'green')}<div><b>${city(i)}, ${code(i)}</b><small>${barredHub(i) >= 0 ? `Ruled out by your non-compete with ${esc(S.airlines[barredHub(i)].name)}` : `${esc(c.name)}, ${mood(c.opinion)}`}</small></div>${barredHub(i) >= 0 ? btn('break_deal', 'Break it', { with: barredHub(i), deal: 'non_compete' }, 'red') : btn('open_hub', 'Open hub', { airport: code(i) }, 'green', S.self.cash < g.hub_cost || c.opinion < 0)}</div>`; }).join('')));
 }
 function researchHtml() {
   const g = S.growth, look = { 'Flight operations': ['plane', 'green'], 'Route intelligence': ['route', 'teal'], Cargo: ['box', 'gold'], 'Government affairs': ['capitol', 'blue'] };
@@ -960,7 +972,7 @@ function update(auto) {
     if (n.kind === 'war' || n.kind === 'betrayal' ? n.text.includes(me.name) : ['incident', 'politics', 'card', 'career', 'research', 'trophy', 'cargo', 'star'].includes(n.kind) ? n.who === S.me : n.kind === 'world') toast(n.text);
   seenNews = newest;
   if (S.finished || s.card) shop = null;
-  modal(); render(auto);
+  modal(); render(auto); if (asking) confirmBox();
 }
 
 // ---- modals -----------------------------------------------------------------
@@ -995,8 +1007,84 @@ function modal() {
 addEventListener('pointerdown', e => { pressing = e.target !== cv; }, true);
 addEventListener('pointerup', () => setTimeout(released, 0), true);
 addEventListener('pointercancel', released, true);
-document.addEventListener('input', e => { if (e.target.id === 'fare') $('fareval').textContent = Math.round(e.target.value * e.target.dataset.base); });
+const typedFare = r => $(`fare-${r}`);
+document.addEventListener('input', e => { if (e.target.id === 'fare') { const f = typedFare(e.target.dataset.route); f.value = f.defaultValue = Math.round(e.target.value * e.target.dataset.base); } });
 document.addEventListener('change', e => { if (e.target.id === 'fare') { cmd('set_fare', { route: +e.target.dataset.route, fare: +e.target.value }); e.target.blur(); } });
+/** Leaving a typed price sets it. */
+document.addEventListener('focusout', e => {
+  const t = e.target; if (repainting || !t.id?.startsWith('fare-') || t.value === t.defaultValue) return;
+  const base = +t.dataset.base, v = parseFloat(t.value.replace(/[^\d.]/g, ''));
+  if (!v) { t.value = t.defaultValue; return; }
+  const fare = Math.max(0.5, Math.min(1.6, v / base));
+  if (Math.abs(fare * base - v) >= 1) toast(`Prices here can be ${fareSpan(base)}`, true);
+  t.value = t.defaultValue = Math.round(base * fare);
+  if (t.dataset.route) cmd('set_fare', { route: +t.dataset.route, fare }); else ACTIONS.replan({ fare });
+});
+/** Dollars from what was typed: "25" means 25 million, "500k", "1.2b" and "250,000,000" mean what they say. */
+function dollars(text) {
+  const m = text.toLowerCase().replace(/[$,\s]/g, '').match(/^(\d+\.?\d*|\.\d+)([kmb]?)$/); if (!m) return 0;
+  return +m[1] * ({ k: 1e3, m: 1e6, b: 1e9 }[m[2]] || (+m[1] >= 1e5 ? 1 : 1e6));
+}
+
+// ---- are you sure? -------------------------------------------------------------
+// Everything that spends, sells or destroys asks first. Each entry says what is about to happen, from the
+// state as it is now: the box keeps up while the game runs, and closes if the thing it asks about is gone.
+//   cost / income: money out and in. credit: the bank may cover a shortfall. args: what to send instead.
+const UPGRADES = { fuel: 'fuel efficiency', range: 'extra tanks', balanced: 'a balanced cabin', dense: 'a packed cabin', premium: 'a premium cabin' };
+/** To the tenth of a million, so small sums show against a big balance. */
+const exact = v => Math.abs(v) >= 1e8 && Math.abs(v) < 1e9 ? `${v < 0 ? '−' : ''}$${(Math.abs(v) / 1e6).toFixed(1)}M` : usd(v);
+const CONFIRM = {
+  launch: a => ({ title: `Open ${code(a.a)} → ${code(a.b)}?`, rows: [[esc(model(a.kind).name), a.price ? usd(a.price) : 'already yours'], ['Slot fees', a.fee ? usd(a.fee) : 'free'], [a.cargo ? 'Freight rate' : 'Ticket price', `$${Math.round(a.ticket)}`]], cost: a.price + a.fee, credit: true, go: 'Launch route', args: a }),
+  add_plane: a => { const r = S.routes.find(r => r.id === a.route), k = model(a.kind); return r && { title: `Buy ${esc(k.name)} for ${ends(r).map(code).join(' → ')}?`, text: 'Delivered in 6 days, straight onto this route.', cost: k.price, credit: true, go: 'Buy it', args: a }; },
+  buy_planes: a => { const k = model(a.kind); return { title: `Buy ${a.count > 1 ? `${a.count} × ` : ''}${esc(k.name)}?`, text: `Delivered in 6 days. Parked until you give ${a.count > 1 ? 'them' : 'it'} a route.`, cost: k.price * a.count, go: 'Buy' }; },
+  sell_plane: a => { const p = S.fleet.find(p => p.id === a.plane); return p && p.route === null && { title: `Sell ${reg(p)}?`, text: `Your ${esc(model(p.kind).name)} leaves the fleet for good. A new one costs ${usd(model(p.kind).price)}.`, income: p.resale, go: 'Sell it', red: true }; },
+  upgrade: a => { const ps = S.fleet.filter(p => a.planes.includes(p.id) && p.costs[a.what] !== null); return ps.length && { title: `Fit ${UPGRADES[a.what]}${ps.length > 1 ? ` to ${ps.length} planes` : ''}?`, text: ps.length > 1 ? '' : `${reg(ps[0])}, ${esc(model(ps[0].kind).name)}`, cost: ps.reduce((n, p) => n + p.costs[a.what], 0), go: 'Fit it' }; },
+  open_hub: a => ({ title: `Open a hub at ${esc(a.airport)}?`, text: 'You can start routes from here, and need no slots.', cost: S.growth.hub_cost, go: 'Open hub' }),
+  upgrade_hub: a => { const h = S.growth.hubs.find(h => code(h.airport) === a.airport), next = h && WORLD.hub_levels[h.level + 1]; return next && { title: `Upgrade ${esc(a.airport)}?`, text: `${esc(next.name)}: +${Math.round(next.bonus * 100)}% income on every route here.`, cost: next.cost, go: 'Upgrade' }; },
+  research: a => { const t = WORLD.topics[a.topic]; return !S.growth.research[a.topic].done && { title: `Research ${esc(t.name)}?`, text: `${esc(t.text)}. Takes ${t.days} days.`, cost: t.cost, go: 'Start' }; },
+  lobby: a => ({ title: `Lobby ${esc(S.countries[a.country].name)}?`, text: 'They’ll like you more and worry less about monopolies.', cost: 2e6, go: 'Lobby them' }),
+  bid: a => { const q = S.auctions.find(q => code(q.airport) === a.airport); if (!q || q.leader === S.me) return null; const min = q.bid * (q.leader === null ? 1 : 1.1); return { title: `Bid for a slot at ${esc(a.airport)}?`, text: 'You pay now, and get it all back if someone outbids you.', cost: min, go: 'Bid', args: { ...a, amount: min } }; },
+  borrow: a => { const amount = Math.min(a.amount, S.self.credit); return { title: `Borrow ${exact(amount)}?`, text: a.amount > S.self.credit ? `You asked for ${usd(a.amount)}, but this is all they’ll lend you.` : '', loan: amount, go: 'Borrow', args: { amount } }; },
+  repay: a => { const most = Math.max(0, Math.min(S.self.cash, S.self.debt)), amount = a.all ? most : Math.min(a.amount, most); return amount > 0 && { title: `Repay ${exact(amount)}?`, text: !a.all && a.amount > most ? `You asked for ${usd(a.amount)}, but that’s more than you ${S.self.debt <= S.self.cash ? 'owe' : 'have'}.` : '', cost: amount, rows: [['Debt after', exact(S.self.debt - amount)], ['Interest saved', `${usd(amount * 0.1 / 365)} a day`]], go: 'Repay', args: { amount } }; },
+  close_route: a => { const r = S.routes.find(r => r.id === a.route); return r && { title: `Close ${ends(r).map(code).join(' → ')}?`, text: `${r.planes.length === 1 ? 'Its plane is' : `Its ${r.planes.length} planes are`} parked, still yours. ${r.cargo ? '' : 'Mastery starts again from zero if you come back. '}Opening it again may cost slot fees.`, rows: [['It makes', `${gain(r.profit)} a day`]], go: 'Close route', red: true }; },
+  break_deal: a => { const l = S.airlines[a.with], p = l.deals.find(p => p.deal === a.deal), t = S.airlines[S.me].trust; return p && { title: `Break your ${DEALS[a.deal].replace('-', '\u2011')} with ${esc(l.name)}?`, text: `They’ll resent it, and every airline will trust you less.${p.deal === 'non_compete' ? ' They’re free of their side of it too.' : ''} It ends on its own in ${p.ends_in} days, at no cost.`, rows: [['Your trust', `${Math.round(t)}% → <b class="bad">${Math.round(Math.max(0, t - 25))}%</b>`], ...(p.pay ? [[p.pay > 0 ? 'You lose' : 'You save', `${usd(Math.abs(p.pay))} a day`]] : [])], go: 'Break it', red: true }; },
+  declare_war: a => { const l = S.airlines[a.on]; return !l.war && { title: `Start a fare war with ${esc(l.name)}?`, text: `Fares on the ${l.shared} route${l.shared === 1 ? '' : 's'} you share drop to rock bottom, for both of you, for up to 90 days.${l.deals.length ? ' It also breaks your deals with them, so every airline trusts you 25 points less.' : ''}`, go: 'Start the war', red: true }; },
+  concede: a => { const l = S.airlines[a.to]; return l.war && { title: `Surrender to ${esc(l.name)}?`, text: 'The war ends with a 90-day truce, and you close the busiest route you share with them.', go: 'Surrender', red: true }; },
+  propose: a => ({ title: `Offer to pay ${usd(a.pay)} a day?`, text: `If ${esc(S.airlines[a.to].name)} say yes, you pay this every day until the deal ends.`, go: 'Send offer' }),
+  counter: a => ({ title: `Offer to pay ${usd(-a.pay)} a day?`, text: 'If they say yes, you pay this every day until the deal ends.', go: 'Send offer' }),
+  respond: a => { const o = S.offers.find(o => o.id === a.offer); return o && { title: `Pay ${esc(S.airlines[o.with].name)} ${usd(-o.pay)} a day?`, text: `For ${o.term} days, in return for this ${DEALS[o.deal]}.`, go: 'Accept' }; },
+  leave: () => ({ title: 'Leave this airline?', text: 'The computer takes over. You can come back only if nobody picks it first.', go: 'Leave', red: true }),
+  release: a => ({ title: `Take ${esc((S || L).airlines[a.airline].name)} from its player?`, text: 'The computer flies it until someone picks it again.', go: 'Take it', red: true }),
+  begin: () => ({ title: 'End the current game?', text: 'Everyone’s progress in it is lost.', go: 'Start new game', red: true }),
+};
+/** Some actions only need asking about when they cost you something. */
+const FREE = { propose: a => !(a.pay > 0), counter: a => !(a.pay < 0), respond: a => !a.accept || !(S.offers.find(o => o.id === a.offer)?.pay < 0), begin: () => !L || L.fresh };
+let asking = null;
+function ask(act, args) {
+  if (act === 'launch') { const k = quote.kinds.find(k => k.kind === sel.kind); args = { a: sel.a, b: sel.b, cargo: sel.cargo, kind: sel.kind, fare: sel.fare, service: sel.service, price: k.price, fee: quote.fee || 0, ticket: quote.fare * sel.fare }; }
+  if (args.typed) { const amount = dollars($('amount').value); if (!amount) { toast('Type an amount, like 25 or 500k', true); return $('amount').focus(); } args = { amount }; }
+  asking = { act, args, at: performance.now() }; pressing = false; painted.confirm = null; confirmBox();
+  if (asking) (asking.now.red ? $('confirm').querySelector('button') : $('confirm')).focus({ preventScroll: true });
+}
+function confirmBox() {
+  const c = asking && (S || L) && (S || ['begin', 'release'].includes(asking.act)) ? CONFIRM[asking.act](asking.args) : null;
+  $('confirm').hidden = !c;
+  if (!c) { asking = null; painted.confirm = null; $('confirm').innerHTML = ''; return; }
+  asking.now = c;
+  const cost = c.cost || 0, loan = c.loan ?? (c.credit ? loanFor(cost) : cost > S?.self.cash ? null : 0), money = c.cost !== undefined || c.income !== undefined || c.loan !== undefined;
+  asking.borrow = loan > 0; asking.stuck = loan === null;
+  paint('confirm', `<div role="alertdialog" aria-modal="true" aria-label="${c.title}"><h1>${c.title}</h1>${c.text ? `<p>${c.text}</p>` : ''}`
+    + (c.rows || money ? box((c.rows || []).map(r => row(...r)).join('') + (c.cost !== undefined && asking.act !== 'repay' ? row('Total', `<b>${usd(cost)}</b>`) : '') + (c.income ? row('You get', `<b class="good">+${usd(c.income)}</b>`) : '') + (money && loan !== null ? row('Cash after', `${exact(S.self.cash)} → <b>${exact(S.self.cash + loan + (c.income || 0) - cost)}</b>`) : '')) : '')
+    + (loan > 0 ? note(`<b>This takes out a ${usd(loan)} loan.</b> It costs ${usd(loan * 0.1 / 365)} a day in interest until you repay it. Your debt goes from ${exact(S.self.debt)} to ${exact(S.self.debt + loan)}.`, 'bad', 'alert') : '')
+    + (loan === null ? note(`You’re ${usd(cost - S.self.cash)} short${c.credit ? ', and the bank won’t lend that much' : ''}.`, 'bad', 'coin') : '')
+    + `<div class="acts">${btn('no', 'Cancel')}${btn('yes', loan > 0 && c.credit ? `Borrow and ${c.go[0].toLowerCase()}${c.go.slice(1)}` : c.go, {}, c.red || loan > 0 ? 'red' : 'green', loan === null)}</div></div>`);
+}
+function answer(yes) {
+  if (!asking || (yes && (asking.stuck || performance.now() - asking.at < 300))) return; // the second half of a double click isn't an answer
+  const { act, args, now, borrow } = asking; asking = null; confirmBox();
+  if (yes) return run(act, now.credit ? { ...now.args, borrow } : now.args || args);
+}
+
 /** Go to your route on a pair, or plan one. */
 function showRoute(a, b, cargo = false, kind = null) {
   const r = mineRoutes().find(q => q.a === Math.min(a, b) && q.b === Math.max(a, b) && q.cargo === cargo);
@@ -1016,7 +1104,7 @@ const ACTIONS = {
   tweak: a => { Object.assign(sel, a); render(); if (a.race) refresh(); },
   replan: a => { Object.assign(sel, a); if (a.a !== undefined || a.cargo !== undefined) quote = null; render(); refresh(); },
   step: a => { sel.step = a.step; painted.panel = null; $('panel').innerHTML = ''; render(); refresh(); },
-  launch: async () => { const s = sel, k = quote.kinds.find(k => k.kind === s.kind); if (await cmd('open_route', { a: code(s.a), b: code(s.b), kind: s.kind, fare: s.fare, service: s.service, borrow: !!k.short })) { toast(`${code(s.a)} → ${code(s.b)} is open`); trail = []; sel = null; showRoute(s.a, s.b, s.cargo); } },
+  launch: async s => { if (await cmd('open_route', { a: code(s.a), b: code(s.b), kind: s.kind, fare: s.fare, service: s.service, borrow: !!s.borrow })) { toast(`${code(s.a)} → ${code(s.b)} is open`); trail = []; sel = null; showRoute(s.a, s.b, s.cargo); } },
   idea: a => showRoute(a.hub, a.a === a.hub ? a.b : a.a, a.cargo, a.route === null ? a.kind : null),
   fly_here: a => showRoute(a.a ?? S.growth.hubs[0].airport, a.b, !!a.cargo),
   pickroute: a => { select(null); picking = { from: a.from ?? S.growth.hubs[0].airport, cargo: !!a.cargo }; update(); refresh(); globeFrom(picking.from); },
@@ -1041,14 +1129,27 @@ document.addEventListener('click', async e => {
   if (b.dataset.speed) return post('/api/speed', { speed: +b.dataset.speed });
   const act = b.dataset.act, args = JSON.parse(b.dataset.args || '{}');
   if (!act) return;
+  if (act === 'yes' || act === 'no') return answer(act === 'yes');
+  if (CONFIRM[act] && !FREE[act]?.(args)) return ask(act, args);
+  return run(act, args);
+});
+async function run(act, args) {
   if (ACTIONS[act]) return ACTIONS[act](args);
   const ok = await cmd(act, args);
   if (ok && act === 'buy_planes') toast(`${args.count > 1 ? `${args.count} planes` : `A ${model(args.kind).name}`} on order. Delivery in 6 days`);
+  if (ok && (act === 'borrow' || act === 'repay')) { toast(`${act === 'repay' ? 'Repaid' : 'Borrowed'} ${usd(args.amount)}`); if ($('amount')) $('amount').value = $('amount').defaultValue; }
   if (ok && ['propose', 'counter'].includes(act)) toast('Sent. They’ll answer within a week');
   if (ok && ['propose', 'counter', 'respond'].includes(act)) { closeDeal(); update(); }
   if (ok) refresh();
-});
+}
 addEventListener('keydown', e => {
+  if (asking) {
+    if (e.key === 'Escape') answer(false);
+    else if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); if (!e.repeat) answer(true); }
+    else if (e.key === 'Tab') { e.preventDefault(); const all = [...$('confirm').querySelectorAll('button:not(:disabled)')], i = all.indexOf(document.activeElement); all[(i + (e.shiftKey ? all.length - 1 : 1) + (i < 0 && e.shiftKey ? 1 : 0)) % all.length].focus(); }
+    return;
+  }
+  if (e.target.matches?.('.money input') && (e.key === 'Enter' || e.key === 'Escape')) { if (e.key === 'Escape') e.target.value = e.target.defaultValue; return e.target.blur(); }
   if (!S || /INPUT|SELECT/.test(e.target.tagName)) return;
   if (e.key === 'Escape' && shop) return ACTIONS.shut_shop();
   if (!$('modal').hidden && $('modal').className !== 'soft') return;
