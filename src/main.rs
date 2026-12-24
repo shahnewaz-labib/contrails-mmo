@@ -324,11 +324,12 @@ fn handle(mut req: Request, room: &Mutex<Room>) {
         (Method::Get, "/countries.json") => file(include_bytes!("../web/countries.json"), "application/json"),
         (Method::Get, "/api/world") => send(Ok(Room::world())),
         (Method::Get, "/api/lobby") => send(Ok(room.lock().unwrap().lobby(local))),
-        (Method::Get, "/api/state" | "/api/quote" | "/api/ideas") => {
+        (Method::Get, "/api/state" | "/api/quote" | "/api/ideas" | "/api/history") => {
             let r = room.lock().unwrap();
             send(match (r.seat_of(&key), path) {
                 (None, _) => no(401, "Join the game first"),
                 (Some(me), "/api/state") => Ok(r.state(me, local)),
+                (Some(_), "/api/history") => Ok(json!({"day": r.game.day(), "worth": r.game.airlines.iter().map(|a| &a.worth).collect::<Vec<_>>()})),
                 (Some(me), "/api/ideas") => Ok(r.game.ideas(me)),
                 (Some(me), _) => match (arg("a").and_then(world::airport), arg("b").and_then(world::airport)) {
                     (Some(a), Some(b)) if a != b => {
@@ -593,6 +594,17 @@ mod tests {
         g.apply(0, Command::Contract { id, accept: true }).unwrap();
         assert!(g.apply(0, Command::Contract { id, accept: true }).is_err());
         assert!(g.routes.iter().find(|r| r.id == f).unwrap().pax > 0.0);
+    }
+
+    #[test]
+    fn worth_is_noted_once_a_day() {
+        let mut g = Game::new(5, 0);
+        while g.day() < 40 { g.step(); }
+        for (i, a) in g.airlines.iter().enumerate() {
+            assert_eq!(a.worth.len(), 41);
+            assert!((a.worth[40] as f64 * 1e5 - g.value(i)).abs() < 1e5);
+        }
+        assert_eq!(g.view(0)["airlines"][1]["trend"].as_array().unwrap().len(), 31);
     }
 
     #[test]

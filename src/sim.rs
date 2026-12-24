@@ -116,6 +116,8 @@ pub struct Airline {
     #[serde(default)] pub hubs: Vec<Hub>,
     /// Passengers carried, ever.
     #[serde(default)] pub flown: f64,
+    /// Company value at the end of each day, in steps of $100K. The last entry is today's.
+    #[serde(default)] pub worth: Vec<i32>,
     /// Finished research.
     #[serde(default)] pub done: Vec<usize>,
     /// Research under way and the day it finishes.
@@ -282,7 +284,7 @@ impl Game {
                 upkeep: Upkeep::Standard, opinion, heat: vec![0.0; COUNTRIES.len()], relation: vec![0.0; SEATS],
                 net: 0.0, red_days: 0, card: None, next_card: 18 + 5 * i as u32,
                 lobby_ready: vec![0; COUNTRIES.len()], cheap_fuel_until: 0, think_at: 2 + i as u32,
-                stage: 0, hubs: vec![Hub { airport: home, level: 0 }], flown: 0.0, done: vec![], lab: None, contracts: vec![], next_contract: 0,
+                stage: 0, hubs: vec![Hub { airport: home, level: 0 }], flown: 0.0, worth: vec![], done: vec![], lab: None, contracts: vec![], next_contract: 0,
                 month: Month::default(), wings: 0, visited: vec![AIRPORTS[home].country], plane_no: 0,
             }
         }).collect();
@@ -306,7 +308,16 @@ impl Game {
             for _ in 0..2 { g.deliver(airline, Kind::Atr72, None, 80.0, 0); }
         }
         g.post("world", None, format!("{} airlines. {} airports. Three years. Go.", g.airlines.len(), AIRPORTS.len()));
+        g.keep_score();
         g
+    }
+
+    /// Note what everyone is worth today, for the trends.
+    fn keep_score(&mut self) {
+        for i in 0..self.airlines.len() {
+            let v = (self.value(i) / 1e5).round() as i32;
+            self.airlines[i].worth.push(v);
+        }
     }
 
     /// Make room for countries and airports added since this game was saved.
@@ -662,6 +673,7 @@ impl Game {
         self.world_events();
         self.cards();
         crate::ai::run(self);
+        self.keep_score();
 
         if day >= GAME_DAYS {
             self.finished = true;
@@ -1244,7 +1256,7 @@ impl Game {
                 "lobby_in": self.airlines[me].lobby_ready[i].saturating_sub(day), "leader": self.leader(i),
             })).collect::<Vec<_>>(),
             "airlines": self.airlines.iter().enumerate().map(|(i, a)| json!({
-                "name": a.name, "code": a.code(), "color": a.color, "home": a.home, "value": self.value(i), "rep": a.rep, "trust": a.trust,
+                "name": a.name, "code": a.code(), "color": a.color, "home": a.home, "value": self.value(i), "trend": a.worth[a.worth.len().saturating_sub(31)..], "rep": a.rep, "trust": a.trust,
                 "relation": a.relation[me], "stage": a.stage, "hubs": a.hubs.iter().map(|h| h.airport).collect::<Vec<_>>(), "routes": self.routes.iter().filter(|r| r.airline == i).count(), "planes": self.planes.iter().filter(|p| p.airline == i).count(), "war": self.at_war(me, i), "truce": self.truce(me, i),
                 "codeshare": self.has_pact(me, i, Deal::Codeshare), "non_compete": self.has_pact(me, i, Deal::NonCompete),
                 "shared": if i == me { 0 } else { self.shared_pairs(me, i).len() },
