@@ -230,12 +230,12 @@ const GROUPS = [
       <h3>2. Win an auction</h3>
       <p>When someone closes a route at a full airport, their slot is auctioned for ${R.slot.bidding} days. Every 45 days, one full airport somewhere also adds a slot and auctions it. You pay when you bid and get it back if you’re outbid. Each bid must be 10% higher, and a late bid keeps the auction open for two more days.</p>
       <h3>3. Buy one from a rival</h3>
-      <p>Open a full airport and look under <b>Get someone’s slot</b>. You’ll see who holds slots, roughly what each would take, and what a slot is worth to you. Make an offer. They can accept, refuse or name a price of their own.</p>
+      <p>Open a full airport and look under <b>Get someone’s slot</b>. You’ll see who holds slots, roughly what each would take and why, and what a slot is worth to you. Make an offer. They can accept, refuse or name a price of their own.</p>
+      <p>What a rival asks depends on what the slot earns them, how they feel about you and how badly they need cash. Other players set their own price.</p>
       <h3>4. Squeeze someone</h3>
       <p>If they won’t sell, you can make keeping it expensive. See {{squeeze}}.</p>
       <h3>5. Open a hub there</h3>
       <p>If you already fly to an airport, a hub ends your need for slots.</p>
-      <p>What a rival asks depends on what the slot earns them, how they feel about you and how badly they need cash. The page tells you which. Other players set their own price.</p>
       <h2>Selling yours</h2>
       <p>Offers for your slots arrive in the mail. Say yes, say no, or ask for more. Your planes stay yours, parked and ready for another route.</p>
       <p>You can’t be made to sell. A refusal stands for ${R.slot.sulk} days, and an offer you don’t answer within ${R.slot.answer} days counts as a no.</p>
