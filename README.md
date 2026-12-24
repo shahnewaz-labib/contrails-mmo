@@ -101,6 +101,7 @@ Send the key with everything else as `Authorization: Bearer <key>`:
 - `src/deals.rs` codeshares and non-competes: what they're worth, terms, answers
 - `src/growth.rs` career, hubs, connections, research, upgrades, contracts, challenges
 - `src/paper.rs` The Contrail: turns each month's events into a front page (`--headless 1 --papers` prints them)
+- `src/insight.rs` why a route loses money, and what to try
 - `src/ai.rs` scripted rivals
 - `src/main.rs` seats, clock, web server, and `--headless N` to play N scripted games for balance checks
 - `web/app.js` map and panels; `web/art.js` drawings

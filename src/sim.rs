@@ -550,7 +550,7 @@ impl Game {
 
     /// People who want to fly a city pair today.
     pub fn pool(&self, a: usize, b: usize) -> f64 { self.market(a, b, false) }
-    fn market(&self, a: usize, b: usize, cargo: bool) -> f64 {
+    pub fn market(&self, a: usize, b: usize, cargo: bool) -> f64 {
         let d = self.day();
         if self.closed[a] > d || self.closed[b] > d { return 0.0; }
         let fest = if self.festive[a] > d || self.festive[b] > d { 1.6 } else { 1.0 };
@@ -577,21 +577,23 @@ impl Game {
     }
     fn trips(&self, who: usize, kind: Kind, km: f64) -> f64 { kind.trips(km) * if self.has(who, 0) { 1.05 } else { 1.0 } }
 
-    fn fare_now(&self, x: &Lookup, r: &Route) -> f64 {
+    pub fn fare_now(&self, x: &Lookup, r: &Route) -> f64 {
         let war = x.on_pair(r.a, r.b).iter().map(|&i| &self.routes[i]).any(|s| s.rivals(r) && x.war[s.airline * x.n + r.airline]);
         if war { r.fare.min(WAR_FARE) } else { r.fare }
     }
 
-    fn fuel_for(&self, who: usize) -> f64 {
+    pub fn fuel_for(&self, who: usize) -> f64 {
         self.fuel * if self.airlines[who].cheap_fuel_until > self.day() { 0.65 } else { 1.0 }
     }
 
     /// Daily cost of one plane flying a distance, including crew and parts.
-    fn plane_cost(&self, who: usize, kind: Kind, km: f64, fuel: u32, tanks: u32) -> f64 {
+    pub fn plane_cost(&self, who: usize, kind: Kind, km: f64, fuel: u32, tanks: u32) -> f64 { self.plane_cost_at(who, kind, km, fuel, tanks, self.fuel_for(who)) }
+    /// The same, at another fuel price.
+    pub fn plane_cost_at(&self, who: usize, kind: Kind, km: f64, fuel: u32, tanks: u32, price: f64) -> f64 {
         let s = kind.spec();
         let burn = s.burn * (1.0 - 0.06 * fuel as f64) * (1.0 + 0.02 * tanks as f64) * if self.has(who, 1) { 0.94 } else { 1.0 };
         let upkeep = s.upkeep * self.airlines[who].upkeep.cost() * if self.has(who, 2) { 0.92 } else { 1.0 };
-        (self.trips(who, kind, km) * 2.0 * km * burn * self.fuel_for(who) + upkeep) * if kind.cargo() && self.has(who, 8) { 0.88 } else { 1.0 }
+        (self.trips(who, kind, km) * 2.0 * km * burn * price + upkeep) * if kind.cargo() && self.has(who, 8) { 0.88 } else { 1.0 }
     }
 
     /// Expected extra profit per day from putting one more plane on a pair, for each of `KINDS`.
@@ -1429,7 +1431,7 @@ impl Game {
                     "planes": planes.iter().map(|p| json!({"id": p.id, "kind": p.kind, "ready_in": p.ready.saturating_sub(day), "cond": p.cond})).collect::<Vec<_>>(),
                 });
                 // Rivals' books are private.
-                if r.airline == me { v["profit"] = json!(r.profit); v["matching"] = json!(r.matching); v["advice"] = json!(self.advice(&look, r)); v["auto"] = json!(r.auto); v["seats"] = json!(r.seats); v["office"] = json!(r.office); v["feeds"] = json!(if r.via > 0.0 { r.feeds * r.linked / r.via } else { 0.0 }); }
+                if r.airline == me { v["profit"] = json!(r.profit); v["matching"] = json!(r.matching); v["advice"] = json!(self.advice(&look, r)); v["auto"] = json!(r.auto); if r.profit < 0.0 { v["why"] = self.insight(&look, r); } v["seats"] = json!(r.seats); v["office"] = json!(r.office); v["feeds"] = json!(if r.via > 0.0 { r.feeds * r.linked / r.via } else { 0.0 }); }
                 v
             }).collect::<Vec<_>>(),
             "wars": self.wars.iter().map(|w| json!([w.a, w.b, w.ends - day])).collect::<Vec<_>>(),
@@ -1441,7 +1443,7 @@ impl Game {
     }
 
     /// One plain sentence about how a route is doing and what to try. None if it's fine.
-    fn advice(&self, look: &Lookup, r: &Route) -> Option<String> {
+    pub fn advice(&self, look: &Lookup, r: &Route) -> Option<String> {
         let day = self.day();
         for ap in [r.a, r.b] {
             if self.closed[ap] > day { return Some(format!("Storms have closed {} for {} more days.", AIRPORTS[ap].code, self.closed[ap] - day)); }

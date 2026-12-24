@@ -1,6 +1,7 @@
 mod ai;
 mod deals;
 mod growth;
+mod insight;
 mod paper;
 mod places;
 mod sim;
@@ -510,6 +511,34 @@ mod tests {
         (old.papers, old.desk) = (vec![], vec![]);
         for _ in 0..5 * STEPS_PER_DAY { old.step(); }
         assert_eq!((old.papers.len(), old.papers[0].no), (1, 4));
+    }
+
+    #[test]
+    fn losing_routes_say_why() {
+        let g = played(4, 200);
+        let mut seen = 0;
+        for me in 0..g.airlines.len() {
+            for r in g.view(me)["routes"].as_array().unwrap().iter().filter(|r| r["airline"] == me) {
+                // Only routes in the red, and always with a reason.
+                assert_eq!(r["why"].is_object(), r["profit"].as_f64().unwrap() < 0.0);
+                if r["why"].is_object() { seen += 1; assert!((1..=3).contains(&r["why"]["reasons"].as_array().unwrap().len()) && r["why"]["tips"].as_array().unwrap().len() <= 2); }
+            }
+        }
+        assert!(seen > 0);
+        // Rivals' routes give nothing away.
+        assert!(g.view(0)["routes"].as_array().unwrap().iter().all(|r| r["airline"] == 0 || r["why"].is_null()));
+    }
+
+    #[test]
+    fn a_cheap_full_route_is_told_to_charge_more() {
+        let mut g = quiet();
+        g.apply(0, open("DAC", "DXB")).unwrap();
+        let id = g.routes.last().unwrap().id;
+        g.apply(0, Command::SetFare { route: id, fare: 0.5 }).unwrap();
+        for _ in 0..14 * STEPS_PER_DAY { g.step(); }
+        let r = g.routes.iter().find(|r| r.id == id).unwrap();
+        let why = g.insight(&g.lookup(), r);
+        assert!(why["reasons"].to_string().contains("You charge") && why["tips"][0].as_str().unwrap().starts_with("Raise the fare"), "{why}");
     }
 
     fn quiet() -> Game { let mut g = grown(); for a in &mut g.airlines { a.ai = false; } g }
