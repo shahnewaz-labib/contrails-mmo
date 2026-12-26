@@ -433,7 +433,7 @@ const AFTER = {
   },
 };
 
-const frontPage = () => ({ title: '', html: `<div class="hero wide"><h1>Airline Game wiki</h1><p>How everything works, from your first turboprop to talking a rival out of a slot at Heathrow.</p><div class="fleet">${[['atr72', '#c2410c'], ['a320', '#1f5fe0'], ['a388', '#00704a']].map(([k, c]) => sideview(k, c, 300)).join('')}</div></div>
+const frontPage = () => ({ title: '', html: `<div class="hero wide"><h1>Contrails MMO wiki</h1><p>How everything works, from your first turboprop to talking a rival out of a slot at Heathrow.</p><div class="fleet">${[['atr72', '#c2410c'], ['a320', '#1f5fe0'], ['a388', '#00704a']].map(([k, c]) => sideview(k, c, 300)).join('')}</div></div>
   ${GROUPS.map(([g, list]) => `<h2>${g}</h2><div class="doors wide">${list.map(([s, t, i, sum]) => `<a href="#/${s}">${icon(i)}<span><b>${t}</b><small>${sum}</small></span></a>`).join('')}</div>`).join('')}` });
 function article(slug, arg) {
   const n = PAGES.findIndex(p => p.slug === slug); if (n < 0) return null;
@@ -444,7 +444,7 @@ let first = true;
 function route() {
   const [slug = '', arg] = decodeURIComponent(location.hash.replace(/^#\/?/, '')).split('/');
   const p = (!slug ? frontPage() : slug === 'aircraft' && arg ? aircraftPage(arg) : slug === 'airport' && arg ? airportPage(arg.toUpperCase()) : article(slug, arg)) || { title: 'No such page', html: '<h1>No such page</h1><p>That link goes nowhere. Try the search, or <a href="#/">start from the front page</a>.</p>' };
-  document.title = p.title ? `${p.title} · Airline Game wiki` : 'Airline Game wiki';
+  document.title = p.title ? `${p.title} · Contrails MMO wiki` : 'Contrails MMO wiki';
   $('page').innerHTML = link(p.html);
   for (const a of $('nav').querySelectorAll('a')) { const on = a.hash === `#/${p.up}`; a.classList.toggle('on', on); if (on) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest' }); } else a.removeAttribute('aria-current'); }
   menu(false); $('hits').hidden = true; p.after?.();
@@ -488,7 +488,7 @@ addEventListener('keydown', e => { if (e.key === '/' && !/INPUT|SELECT/.test(e.t
 $('menu').onclick = () => menu(!document.body.classList.contains('menu'));
 
 (async () => {
-  $('brand').innerHTML = `${icon('plane')}<span>Airline Game wiki</span>`; $('brand').setAttribute('aria-label', 'Airline Game wiki, front page');
+  $('brand').innerHTML = `${icon('plane')}<span>Contrails MMO wiki</span>`; $('brand').setAttribute('aria-label', 'Contrails MMO wiki, front page');
   $('menu').innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
   try { [W, R] = await Promise.all(['/api/world', '/api/rules'].map(async u => (await fetch(u)).json())); } catch { $('page').innerHTML = '<h1>The game isn’t running</h1><p>The wiki is part of the game. Start it, then reload this page.</p>'; return; }
   $('nav').innerHTML = GROUPS.map(([g, list]) => `<b>${g}</b>${list.map(([s, t]) => `<a href="#/${s}">${t}</a>`).join('')}`).join('');
