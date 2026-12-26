@@ -1,14 +1,14 @@
-# Airline Game (working title)
+# Contrails MMO
 
 Run a real airline on a live world map: 24 airlines to pick from, 247 airports in 191 countries, real aircraft.
 Start with two turboprops, end with an A380. Fight rivals, break promises. Highest company value after 3 game years wins (about an hour at normal speed).
 
-    ./airline-game --lan      # then open http://localhost:8787
+    ./contrails-mmo --lan      # then open http://localhost:8787
 
-`./airline-game` is a copy of the built program, so it runs even when the build disk isn't mounted. After changing the
+`./contrails-mmo` is a copy of the built program, so it runs even when the build disk isn't mounted. After changing the
 code or anything in `web/`, rebuild and copy it again:
 
-    cargo build --release && cp /mnt/ugreen/build/airline-game/release/airline-game .
+    cargo build --release && cp /mnt/ugreen/build/contrails-mmo/release/contrails-mmo .
 
 If `/mnt/ugreen` is missing, put `CARGO_TARGET_DIR=/tmp/airline-build` in front and copy from there.
 
